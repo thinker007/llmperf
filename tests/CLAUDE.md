@@ -51,6 +51,7 @@ CI（`.github/workflows/ci.yml`）在 push 和 PR 时于 Python 3.8 / 3.9 / 3.10
 
 ## 变更记录 (Changelog)
 
+- 2026-12-28（issue #9）：`test_ray_client_metrics.py` 新增 Anthropic 与 LiteLLM 服务端用量用例。LiteLLM 用例跑真实库加 `httpx.MockTransport`（不联网；设 `LITELLM_LOCAL_MODEL_COST_MAP=True` 可避免导入时拉价格表），以守住“litellm 估算值不得记为 `server`”。
 - 2026-12-28（失败记录可诊断，issue #4）：`test_ray_client_metrics.py` 新增 LiteLLM 错误信息/状态码与 SageMaker 读流失败 TTFT 两个参数化用例；`run_client` 增加 `completion`/`invoke` 替换点。
 - 2026-12-28（Ray 路线统一 ITL 公式，#6）：新增 `test_ray_inter_token_latency.py`；`test_token_benchmark_ray.py` 的 ITL 断言改为新公式。
 - 2026-12-27（`llm_correctness.py` 默认不再发送 `temperature`，issue #5）：采样参数只来自 `--additional-sampling-params`，只接受默认温度的模型不再 400；代价是不匹配率可能随机波动。`test_llm_correctness.py` 新增 2 例（默认不含、显式传入照发）。下方 2026-11-21 条目里“固定发 `temperature: 0.0`”的注意事项已失效。

@@ -40,6 +40,22 @@ def parse_openai_usage(usage: Any) -> Optional[ServerUsage]:
     return ServerUsage(output_tokens, reasoning if isinstance(reasoning, int) else None)
 
 
+def parse_anthropic_usage(usage: Any) -> Optional[ServerUsage]:
+    """Read the ``usage`` of a Messages API ``message_delta`` event.
+
+    Its counts are cumulative. The one in ``message_start`` is only an opening
+    placeholder for the output count, so do not pass that here.
+    """
+    if not isinstance(usage, dict):
+        return None
+    output_tokens = usage.get("output_tokens")
+    if not isinstance(output_tokens, int):
+        return None
+    details = usage.get("output_tokens_details")
+    reasoning = details.get("thinking_tokens") if isinstance(details, dict) else None
+    return ServerUsage(output_tokens, reasoning if isinstance(reasoning, int) else None)
+
+
 def server_visible_tokens(
     usage: Optional[ServerUsage], reasoning_delivered: bool
 ) -> Optional[int]:

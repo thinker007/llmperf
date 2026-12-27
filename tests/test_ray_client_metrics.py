@@ -443,3 +443,222 @@ def test_sagemaker_stream_failure_reports_relative_ttft(parts, ttft, monkeypatch
 
     assert metrics[cm.TTFT] == ttft
     assert metrics[cm.ERROR_MSG] == "stream reset"
+
+
+def _anthropic_events(usage, thinking=None, text="one two"):
+    """A /v1/messages stream; ``usage`` is the closing message_delta's, if any."""
+    events = [
+        {
+            "type": "message_start",
+            "message": {
+                "id": "msg",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-sonnet-4-5",
+                "content": [],
+                "stop_reason": None,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 12, "output_tokens": 1},
+            },
+        }
+    ]
+    blocks = []
+    if thinking is not None:
+        blocks.append(("thinking", "thinking_delta", thinking))
+    if text:
+        blocks.append(("text", "text_delta", text))
+    for index, (kind, delta_type, value) in enumerate(blocks):
+        events += [
+            {
+                "type": "content_block_start",
+                "index": index,
+                "content_block": {"type": kind, kind: ""},
+            },
+            {
+                "type": "content_block_delta",
+                "index": index,
+                "delta": {"type": delta_type, kind: value},
+            },
+            {"type": "content_block_stop", "index": index},
+        ]
+    if usage is not None:
+        events += [
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "usage": usage,
+            },
+            {"type": "message_stop"},
+        ]
+    return events
+
+
+def _anthropic_usage(output_tokens, thinking_tokens=None):
+    usage = {"output_tokens": output_tokens}
+    if thinking_tokens is not None:
+        usage["output_tokens_details"] = {"thinking_tokens": thinking_tokens}
+    return usage
+
+
+def run_anthropic(monkeypatch, events):
+    metrics, text = run_client(
+        "anthropic",
+        False,
+        monkeypatch,
+        post=lambda *a, **k: _Response(200, _sse(*events)),
+    )
+    return _finalize(metrics, text)
+
+
+@pytest.mark.parametrize(
+    "thinking, usage, visible",
+    [
+        # hidden reasoning with details: subtract it
+        (None, _anthropic_usage(100, thinking_tokens=90), 10),
+        # an empty thinking delta delivered nothing
+        ("", _anthropic_usage(100, thinking_tokens=90), 10),
+        # reasoning not delivered and no details: local estimate
+        (None, _anthropic_usage(100), 2),
+        # reasoning delivered in the stream: every output token is visible
+        ("hmm", _anthropic_usage(100, thinking_tokens=90), 100),
+    ],
+)
+def test_anthropic_uses_server_usage(thinking, usage, visible, monkeypatch):
+    final = run_anthropic(monkeypatch, _anthropic_events(usage, thinking=thinking))
+
+    assert final[cm.TOKEN_SOURCE] == "server"
+    assert final[cm.NUM_OUTPUT_TOKENS] == 100
+    assert final[cm.NUM_VISIBLE_TOKENS] == visible
+    assert final[cm.INTER_TOKEN_LAT] == pytest.approx(
+        (final[cm.E2E_LAT] - final[cm.TTFT]) / (visible - 1)
+    )
+
+
+def test_anthropic_without_closing_usage_falls_back_to_local_estimate(monkeypatch):
+    """message_start's output_tokens is only an opening placeholder."""
+    final = run_anthropic(monkeypatch, _anthropic_events(None))
+
+    assert final[cm.TOKEN_SOURCE] == "local_estimate"
+    assert final[cm.NUM_OUTPUT_TOKENS] == 2
+
+
+def test_anthropic_empty_response_reports_server_output_tokens(monkeypatch):
+    usage = _anthropic_usage(64, thinking_tokens=64)
+
+    final = run_anthropic(monkeypatch, _anthropic_events(usage, text=""))
+
+    assert final[cm.ERROR_CODE] == "empty_response"
+    assert "server output tokens: 64" in final[cm.ERROR_MSG]
+
+
+# The LiteLLM tests run the real library over a fake HTTP transport, because it
+# fills in its own token estimate when the provider reports none.
+
+
+def _litellm_over(monkeypatch, model, events):
+    """Run the LiteLLM client with the provider answering ``events``."""
+    import httpx
+    import litellm
+    import openai
+    from litellm.llms.custom_httpx.http_handler import HTTPHandler
+
+    sent = {}
+    sse = "".join(
+        (
+            "event: %s\ndata: %s\n\n" % (e["type"], json.dumps(e))
+            if "type" in e
+            else "data: %s\n\n" % json.dumps(e)
+        )
+        for e in events
+    )
+
+    def handler(request):
+        sent.update(json.loads(request.content))
+        return httpx.Response(
+            200, text=sse, headers={"content-type": "text/event-stream"}
+        )
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    if model.startswith("openai/"):
+        client = openai.OpenAI(
+            api_key="k", base_url="http://fake/v1", http_client=http_client
+        )
+    else:
+        client = HTTPHandler()
+        client.client = http_client
+    real_completion = litellm.completion
+
+    def completion(**kwargs):
+        kwargs["model"] = model
+        return real_completion(client=client, api_key="k", **kwargs)
+
+    metrics, text = run_client("litellm", False, monkeypatch, completion=completion)
+    return _finalize(metrics, text), sent
+
+
+def _chunk(**fields):
+    return dict(id="x", object="chat.completion.chunk", created=1, model="m", **fields)
+
+
+def _openai_stream(usage, **delta):
+    events = [
+        _chunk(choices=[{"index": 0, "delta": delta}]),
+        _chunk(choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}]),
+    ]
+    if usage is not None:
+        events.append(_chunk(**usage))
+    return events
+
+
+@pytest.mark.parametrize(
+    "delta, usage, visible",
+    [
+        ({"content": "a b c"}, _usage(100, reasoning_tokens=90), 10),
+        ({"content": "a b c"}, _usage(100), 3),
+        ({"reasoning_content": "a b c"}, _usage(100), 100),
+    ],
+)
+def test_litellm_uses_server_usage(delta, usage, visible, monkeypatch):
+    final, sent = _litellm_over(monkeypatch, "openai/m", _openai_stream(usage, **delta))
+
+    assert sent["stream_options"] == {"include_usage": True}
+    assert not final[cm.ERROR_CODE]
+    assert final[cm.TOKEN_SOURCE] == "server"
+    assert final[cm.NUM_OUTPUT_TOKENS] == 100
+    assert final[cm.NUM_VISIBLE_TOKENS] == visible
+
+
+def test_litellm_own_estimate_is_not_server_usage(monkeypatch):
+    final, _ = _litellm_over(
+        monkeypatch, "openai/m", _openai_stream(None, content="a b c d e f g")
+    )
+
+    assert final[cm.TOKEN_SOURCE] == "local_estimate"
+    assert final[cm.NUM_OUTPUT_TOKENS] == 7
+
+
+@pytest.mark.parametrize(
+    "usage, source, output_tokens",
+    [
+        (_anthropic_usage(100), "server", 100),
+        # cut off before message_delta: only the opening placeholder arrived
+        (None, "local_estimate", 2),
+    ],
+)
+def test_litellm_anthropic_usage(usage, source, output_tokens, monkeypatch):
+    final, _ = _litellm_over(
+        monkeypatch, "anthropic/claude-sonnet-4-5", _anthropic_events(usage)
+    )
+
+    assert not final[cm.ERROR_CODE]
+    assert final[cm.TOKEN_SOURCE] == source
+    assert final[cm.NUM_OUTPUT_TOKENS] == output_tokens
+
+
+def test_litellm_empty_response_reports_server_output_tokens(monkeypatch):
+    usage = _usage(64, reasoning_tokens=64)
+
+    final, _ = _litellm_over(monkeypatch, "openai/m", _openai_stream(usage))
+
+    assert final[cm.ERROR_CODE] == "empty_response"
+    assert "server output tokens: 64" in final[cm.ERROR_MSG]
