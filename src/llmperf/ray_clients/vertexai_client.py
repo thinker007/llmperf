@@ -9,7 +9,7 @@ from transformers import LlamaTokenizerFast
 
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
-from llmperf import common_metrics
+from llmperf.ray_clients.metrics_assembly import assemble_metrics
 
 
 @ray.remote
@@ -48,13 +48,10 @@ class VertexAIClient(LLMClient):
         tokens_received = 0
         ttft = 0
         generated_text = ""
-        output_throughput = 0
         total_request_time = 0
+        error_msg = ""
 
-        metrics = {}
-
-        metrics[common_metrics.ERROR_CODE] = None
-        metrics[common_metrics.ERROR_MSG] = ""
+        error_code = None
 
         # 预置：requests.post 本身抛错（连接/超时/DNS）时 except 分支仍可安全引用，
         # 否则会触发 UnboundLocalError 掩盖真实异常（H4）。
@@ -93,24 +90,25 @@ class VertexAIClient(LLMClient):
             generated_text = response.json()["predictions"][0].split("\nOutput:\n")[1]
             tokens_received = len(self.tokenizer.encode(generated_text))
             ttft = -1
-            output_throughput = tokens_received / total_request_time
             time_to_next_token = [
                 total_request_time / tokens_received for _ in range(tokens_received)
             ]
 
         except Exception as e:
-            metrics[common_metrics.ERROR_MSG] = str(e)
-            metrics[common_metrics.ERROR_CODE] = response_code
+            error_msg = str(e)
+            error_code = response_code
             print(f"Warning Or Error: {e}")
             print(response_code)
 
-        metrics[common_metrics.INTER_TOKEN_LAT] = time_to_next_token
-        metrics[common_metrics.TTFT] = ttft
-        metrics[common_metrics.E2E_LAT] = total_request_time
-        metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = output_throughput
-        metrics[common_metrics.NUM_TOTAL_TOKENS] = tokens_received + prompt_len
-        metrics[common_metrics.NUM_OUTPUT_TOKENS] = tokens_received
-        metrics[common_metrics.NUM_INPUT_TOKENS] = prompt_len
+        metrics = assemble_metrics(
+            time_to_next_token=time_to_next_token,
+            ttft=ttft,
+            total_request_time=total_request_time,
+            tokens_received=tokens_received,
+            prompt_len=prompt_len,
+            error_code=error_code,
+            error_msg=error_msg,
+        )
 
         return metrics, generated_text, request_config
 

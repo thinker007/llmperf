@@ -10,7 +10,7 @@
 python -m pytest tests/ -v
 ```
 
-当前全绿：**11 个文件 / 114 个测试函数 / pytest 展开 128 例**（2026-11-21 实测核对）。
+当前全绿：**12 个文件 / 118 个测试函数 / pytest 展开 153 例**（2026-12-27 实测核对）。
 
 ## 文件清单
 
@@ -25,6 +25,7 @@ python -m pytest tests/ -v
 | `test_utils.py` | `src/llmperf/utils.py` | 4 | **H2 tokenizer 不在 import 期加载**（默认参数为 None）、注入 tokenizer 时口径自洽、**M2 死循环快速失败（参数化 + stddev=0 钳制）** |
 | `test_common.py` | `src/llmperf/common.py` 客户端注册表 | 2 | **M4：`SUPPORTED_APIS` 与实际注册表同源**、未知 `llm_api` 报错 |
 | `test_requests_launcher.py` | `src/llmperf/requests_launcher.py` 阻塞取结果 | 3 | **M2：空池阻塞快速失败（`StopIteration`）而非热自旋**、正常排空、非阻塞取结果 |
+| `test_ray_client_metrics.py` | 5 个 Ray 客户端的 `llm_request` 指标输出 | 4 | 取 `__ray_metadata__.modified_class` 在进程内直接调用（不起 Ray），假网络/假时钟；成功与失败两路径键集合一致、`INTER_TOKEN_LAT` 为标量、输出能通过 `finalize_request_metrics()` |
 | `test_llm_correctness.py` | `llm_correctness.py` 除零防护 + 默认参数契约 | 4 | 超时零完成场景不崩溃、`error_rate`/`mismatch_rate` 归 0（对应上游 open issue #87 同族缺陷）；**默认 `llm_api` ∈ `SUPPORTED_APIS`（发现 D）**、docstring 不再提未注册的 `"chat"` |
 | `test_token_benchmark_ray.py` | `token_benchmark_ray.py` 收尾段结果污染 + ITL 除数一致性 + 横幅转义 | 4 | 收尾段 `dict` 结果用 `append` 而非 `extend`，不被污染成键字符串列表；**主循环 ITL 用重算 token 数而非陈旧客户端计数（发现 A）**、主循环与收尾段 ITL 数值一致；**结果横幅不再含非法转义 `\R`（发现 E）** |
 
@@ -43,6 +44,7 @@ python -m pytest tests/ -v
 
 ## 变更记录 (Changelog)
 
+- 2026-12-27（Ray 客户端指标装配收口）：5 个客户端末尾重复的 metrics 装配块抽成 `ray_clients/metrics_assembly.py::assemble_metrics()`（纯函数，参数全部 keyword-only 且必填，漏传直接 `TypeError`；吞吐量在函数内统一计算）。顺带修复：sagemaker/vertexai 原先把 `INTER_TOKEN_LAT` 存成列表，`finalize_request_metrics()` 做 `/=` 时抛 `TypeError`，现统一为和值。新增 `tests/test_ray_client_metrics.py`（4 函数 / 25 例，假网络+假时钟驱动 5 个客户端），全仓 118 函数 / 153 例全绿；openai/anthropic/litellm 输出经重构前后快照对比逐字段一致。sagemaker/vertexai 仅用假后端验证过，未连真实端点。
 - 2026-11-21（`llm_correctness.py` 按密钥自动选协议）：`--llm-api` 默认改 `None`，复用 `common.resolve_llm_api(args.llm_api, os.environ)`；help 文案抽成 `common.LLM_API_HELP` 由两个脚本共用（DRY）。`test_llm_correctness.py` 新增 3 例（默认 `None`、接线、help 写明 openai/anthropic）。全仓 114 函数 / 128 例全绿；实测仅 `ANTHROPIC_*` → anthropic、仅 `OPENAI_*` → openai。注意：该脚本固定发 `temperature: 0.0`，只接受 `temperature=1` 的模型会 400，需 `--additional-sampling-params '{"temperature": 1}'`。
 - 2026-11-21（Anthropic 自动路由）：`test_common.py` 新增 4 例（`resolve_llm_api` 显式优先 / 仅 `ANTHROPIC_API_KEY` → `anthropic` / 仅 `OPENAI_API_KEY` 或都没配 → `openai` / 两者都配保持 `openai`）；`test_anthropic_messages_client.py` 新增 3 例（`resolve_endpoint` 的 `ANTHROPIC_*` 优先、`OPENAI_*` 回退并去尾部 `/v1`、默认 base 与缺 key 报错）。计数 104→111 函数、118→125 例。
 - 2026-09-10（审计发现 A/D/E 重做，逐条 TDD）：三处独立提交，每处 Red→实现→black→Green。**发现 A**：`token_benchmark_ray.py` 主循环用客户端回传的陈旧 `NUM_OUTPUT_TOKENS` 做 ITL 除数，收尾段用分词器重算值，两路口径不一致；抽取 `finalize_request_metrics()` 统一两条调用路径，`test_token_benchmark_ray.py` 新增 2 例（主循环用重算值、主循环与收尾段结果一致）。**发现 E**：结果横幅 `print(f"\Results ...")` 里 `\R` 是非法转义序列，改为 `\n`；新增 1 例断言 stdout 不含字面 `\Results` 且含真实换行。**发现 D**：`llm_correctness()` 默认 `llm_api="chat"` 不在 `SUPPORTED_APIS` 注册表里，直接调库函数不传参会被 `construct_clients` 拒绝；默认值改 `"openai"`，docstring 同步；`test_llm_correctness.py` 新增 2 例（断言"默认值 ∈ 注册表"契约本身 + docstring 不再提 `"chat"`）。计数 99→104 函数、113→118 例。

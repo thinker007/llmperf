@@ -214,3 +214,12 @@ happy-path 代码最爱做的假设是"流式返回的每个 delta 都是我预�
 
 - **同一规则扩到 `llm_correctness.py`**：两个脚本原本各写一段 `--llm-api` help，迟早会说法不一。这次把文案抽成 `common.LLM_API_HELP`、判定逻辑共用 `resolve_llm_api`——改规则只改一处（DRY）。
 - **一个新坑**：正确性脚本固定发 `temperature: 0.0`（想要确定性输出），而新模型在 adaptive thinking 下只接受 `temperature=1`，直接 400。路由没错，是参数撞了模型约束——用 `--additional-sampling-params '{"temperature": 1}'` 覆盖即可。教训：**"协议通了"不等于"请求合法"，端到端跑一次才知道。**
+
+## 十二、五份一模一样的"结账单"（2026-12-27）
+
+5 个客户端各自在末尾手写同一张 metrics 字典，就像五个收银员各自手抄账单格式。抄着抄着就走样了：sagemaker 和 vertexai 把 `INTER_TOKEN_LAT` 抄成了**列表**，别人都是**和值**。下游 `finalize_request_metrics()` 对它做 `/=`，列表一除就是 `TypeError`，也就是这两个入口的性能压测根本跑不通，而且没有任何测试碰过它们，所以一直没人发现。
+
+- **修法**：`ray_clients/metrics_assembly.py::assemble_metrics()`。参数全是 keyword-only 且没有默认值，新客户端漏传一项会当场报错，而不是悄悄少一个指标。吞吐量也收进函数里，客户端不用各算各的。
+- **重构的安全绳**：动手前先用假网络、假时钟驱动 5 个客户端，把旧代码的完整输出存成快照，改完再 `diff`。差异应当只出现在你打算改的地方。"测试通过"只说明你断言过的东西没坏，快照对比能发现你没想到要断言的东西。
+- **测 Ray Actor 的小技巧**：`SomeClient.__ray_metadata__.modified_class` 能拿到 `@ray.remote` 包装背后的类，直接在进程内调用，不用启动 Ray。"Actor 不好测"往往只是没找到这扇侧门。
+- **边界**：sagemaker/vertexai 只用假后端验证过，拿到真实端点后仍应跑一次端到端。

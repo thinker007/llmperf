@@ -4,7 +4,7 @@ import ray
 
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
-from llmperf import common_metrics
+from llmperf.ray_clients.metrics_assembly import assemble_metrics
 
 
 @ray.remote
@@ -50,13 +50,9 @@ class LiteLLMClient(LLMClient):
         error_response_code = -1
         generated_text = ""
         error_msg = ""
-        output_throughput = 0
         total_request_time = 0
 
-        metrics = {}
-
-        metrics[common_metrics.ERROR_CODE] = None
-        metrics[common_metrics.ERROR_MSG] = ""
+        error_code = None
 
         try:
             start_time = time.monotonic()
@@ -86,20 +82,20 @@ class LiteLLMClient(LLMClient):
 
             total_request_time = time.monotonic() - start_time
 
-            output_throughput = tokens_received / total_request_time
-
         except Exception as e:
-            metrics[common_metrics.ERROR_MSG] = error_msg
-            metrics[common_metrics.ERROR_CODE] = error_response_code
+            error_code = error_response_code
 
             print(f"Warning Or Error: {e}")
             print(error_response_code)
 
-        metrics[common_metrics.INTER_TOKEN_LAT] = sum(time_to_next_token)
-        metrics[common_metrics.TTFT] = ttft
-        metrics[common_metrics.E2E_LAT] = total_request_time
-        metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = output_throughput
-        metrics[common_metrics.NUM_TOTAL_TOKENS] = tokens_received + prompt_len
-        metrics[common_metrics.NUM_OUTPUT_TOKENS] = tokens_received
-        metrics[common_metrics.NUM_INPUT_TOKENS] = prompt_len
+        metrics = assemble_metrics(
+            time_to_next_token=time_to_next_token,
+            ttft=ttft,
+            total_request_time=total_request_time,
+            tokens_received=tokens_received,
+            prompt_len=prompt_len,
+            error_code=error_code,
+            error_msg=error_msg,
+        )
+
         return metrics, generated_text, request_config

@@ -1,0 +1,199 @@
+"""Characterization tests for the metrics every Ray client returns.
+
+Each client's ``llm_request`` runs in-process (the undecorated class behind the
+Ray actor) with fake transport and a fake clock, so no network or Ray runtime.
+"""
+
+import itertools
+import json
+import types
+
+import pytest
+
+from llmperf import common_metrics as cm
+from llmperf.models import RequestConfig
+from llmperf.ray_clients import (
+    anthropic_messages_client,
+    litellm_client,
+    openai_chat_completions_client,
+    sagemaker_client,
+    vertexai_client,
+)
+from token_benchmark_ray import finalize_request_metrics
+
+CLIENTS = ["openai", "anthropic", "litellm", "sagemaker", "vertexai"]
+EXPECTED_KEYS = {
+    cm.ERROR_CODE,
+    cm.ERROR_MSG,
+    cm.INTER_TOKEN_LAT,
+    cm.TTFT,
+    cm.E2E_LAT,
+    cm.REQ_OUTPUT_THROUGHPUT,
+    cm.NUM_TOTAL_TOKENS,
+    cm.NUM_OUTPUT_TOKENS,
+    cm.NUM_INPUT_TOKENS,
+}
+PROMPT_LEN = 7
+
+
+class _Tokenizer:
+    def encode(self, text):
+        return text.split()
+
+
+class _Response:
+    def __init__(self, status_code, lines=(), payload=None):
+        self.status_code = status_code
+        self.text = "boom"
+        self._lines = lines
+        self._payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        if self.status_code != 200:
+            raise RuntimeError("HTTP %s" % self.status_code)
+
+    def iter_lines(self, chunk_size=None):
+        return iter(self._lines)
+
+    def json(self):
+        return self._payload
+
+
+def _sse(*events):
+    return [b"data: " + json.dumps(e).encode() for e in events]
+
+
+def _fake_clock(monkeypatch, module):
+    ticks = itertools.count(1)
+    clock = types.SimpleNamespace(monotonic=lambda: float(next(ticks)))
+    monkeypatch.setattr(module, "time", clock)
+
+
+def _fake_post(monkeypatch, module, response):
+    fake = types.SimpleNamespace(post=lambda *a, **k: response)
+    monkeypatch.setattr(module, "requests", fake)
+
+
+def run_client(name, fail, monkeypatch):
+    """Drive one client's ``llm_request`` and return ``(metrics, text)``."""
+    status = 500 if fail else 200
+    if name == "openai":
+        module, cls = openai_chat_completions_client, "OpenAIChatCompletionsClient"
+        monkeypatch.setenv("OPENAI_API_BASE", "http://fake/v1")
+        monkeypatch.setenv("OPENAI_API_KEY", "k")
+        lines = _sse(
+            {"choices": [{"delta": {"content": "one "}}]},
+            {"choices": [{"delta": {"content": "two"}}]},
+        )
+        _fake_post(monkeypatch, module, _Response(status, lines))
+    elif name == "anthropic":
+        module, cls = anthropic_messages_client, "AnthropicMessagesClient"
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+        lines = _sse(
+            *[
+                {
+                    "type": "content_block_delta",
+                    "delta": {"type": "text_delta", "text": t},
+                }
+                for t in ("one ", "two")
+            ]
+        )
+        _fake_post(monkeypatch, module, _Response(status, lines))
+    elif name == "litellm":
+        module, cls = litellm_client, "LiteLLMClient"
+        import litellm
+
+        def completion(**kwargs):
+            if fail:
+                raise RuntimeError("boom")
+            return [
+                types.SimpleNamespace(
+                    choices=[types.SimpleNamespace(delta={"content": t})]
+                )
+                for t in ("one ", "two")
+            ]
+
+        monkeypatch.setattr(litellm, "completion", completion)
+        monkeypatch.setattr(
+            litellm, "validate_environment", lambda model: {"missing_keys": []}
+        )
+    elif name == "sagemaker":
+        module, cls = sagemaker_client, "SageMakerClient"
+        for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION_NAME"):
+            monkeypatch.setenv(var, "x")
+
+        def invoke(**kwargs):
+            if fail:
+                raise RuntimeError("boom")
+            body = json.dumps([{"generation": {"content": "one two"}}]).encode()
+            return {"Body": [{"PayloadPart": {"Bytes": body + b"\n"}}]}
+
+        runtime = types.SimpleNamespace(invoke_endpoint_with_response_stream=invoke)
+        monkeypatch.setattr(
+            module, "boto3", types.SimpleNamespace(client=lambda *a, **k: runtime)
+        )
+    else:
+        module, cls = vertexai_client, "VertexAIClient"
+        for var in (
+            "GCLOUD_PROJECT_ID",
+            "GCLOUD_REGION",
+            "VERTEXAI_ENDPOINT_ID",
+            "GCLOUD_ACCESS_TOKEN",
+        ):
+            monkeypatch.setenv(var, "x")
+        payload = {"predictions": ["Input: p\nOutput:\none two"]}
+        _fake_post(monkeypatch, module, _Response(status, payload=payload))
+
+    _fake_clock(monkeypatch, module)
+    actor_class = getattr(module, cls).__ray_metadata__.modified_class
+    client = actor_class.__new__(actor_class)  # skip tokenizer download
+    client.tokenizer = _Tokenizer()
+    config = RequestConfig(
+        model="m", prompt=("hi", PROMPT_LEN), sampling_params={}, llm_api=name
+    )
+    metrics, text, returned = client.llm_request(config)
+    assert returned is config
+    return metrics, text
+
+
+@pytest.mark.parametrize("name", CLIENTS)
+def test_success_metrics_shape(name, monkeypatch):
+    metrics, text = run_client(name, False, monkeypatch)
+    assert set(metrics) == EXPECTED_KEYS
+    assert text.split() == ["one", "two"]
+    assert not metrics[cm.ERROR_CODE]
+    assert not metrics[cm.ERROR_MSG]
+    assert metrics[cm.NUM_INPUT_TOKENS] == PROMPT_LEN
+    assert metrics[cm.NUM_OUTPUT_TOKENS] == 2
+    assert metrics[cm.NUM_TOTAL_TOKENS] == PROMPT_LEN + 2
+    assert metrics[cm.REQ_OUTPUT_THROUGHPUT] == pytest.approx(2 / metrics[cm.E2E_LAT])
+
+
+@pytest.mark.parametrize("name", CLIENTS)
+def test_inter_token_latency_is_a_scalar(name, monkeypatch):
+    """token_benchmark_ray divides this value in place, so a list crashes it."""
+    metrics, _ = run_client(name, False, monkeypatch)
+    assert isinstance(metrics[cm.INTER_TOKEN_LAT], (int, float))
+
+
+@pytest.mark.parametrize("name", CLIENTS)
+def test_failure_metrics_shape(name, monkeypatch):
+    metrics, text = run_client(name, True, monkeypatch)
+    assert set(metrics) == EXPECTED_KEYS
+    assert text == ""
+    assert metrics[cm.ERROR_CODE] is not None
+    assert metrics[cm.REQ_OUTPUT_THROUGHPUT] == 0
+
+
+@pytest.mark.parametrize("fail", [False, True])
+@pytest.mark.parametrize("name", CLIENTS)
+def test_metrics_survive_benchmark_finalization(name, fail, monkeypatch):
+    metrics, text = run_client(name, fail, monkeypatch)
+    final = finalize_request_metrics(metrics, text, lambda t: len(t.split()))
+    assert isinstance(final[cm.INTER_TOKEN_LAT], (int, float))

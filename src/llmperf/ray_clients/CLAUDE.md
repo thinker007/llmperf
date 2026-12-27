@@ -29,9 +29,9 @@ def llm_request(self, request_config: RequestConfig) -> Tuple[Dict[str, Any], st
 
 ## 已知口径差异与遗留问题（改动前必读）
 
-- **`INTER_TOKEN_LAT` 存储口径不一致**：openai/anthropic/litellm 存**标量** `sum(time_to_next_token)`；sagemaker/vertexai 存**列表**。`token_benchmark_ray.py` 主循环对该键做 `/= NUM_OUTPUT_TOKENS`，对列表会抛 `TypeError`。经 sagemaker/vertexai 入口压测前需先统一（建议向标量对齐）。**此为遗留问题，尚未修复。**
+- **指标装配统一走 `metrics_assembly.assemble_metrics()`**：客户端只负责采集原始量（逐 token 间隔列表、TTFT、总耗时、token 数、错误信息），不要手写 metrics 字典。`INTER_TOKEN_LAT` 一律存标量和值，由 `token_benchmark_ray.py::finalize_request_metrics()` 再除以输出 token 数。
+- **仍存在的小问题**：`litellm_client.py` 失败时 `error_msg` 恒为空、`error_code` 恒为 -1；`sagemaker_client.py` 若在读流中途失败，`ttft` 会是绝对时钟值。
 - 5 个客户端的返回类型注解仍写作 `-> Dict[str, Any]`，与契约 `-> Tuple[...]` 不符（运行期返回值正确，仅注解误导）。
-- 5 个客户端末尾的 metrics 装配块高度重复（DRY 异味），是"漏更新某个变量"类 bug 的温床——建议后续抽 `assemble_metrics(...)` 收口。
 
 ## 新增一个客户端的标准流程
 
@@ -41,6 +41,7 @@ def llm_request(self, request_config: RequestConfig) -> Tuple[Dict[str, Any], st
 
 ## 变更记录 (Changelog)
 
+- 2026-12-27（Ray 客户端指标装配收口）：5 个客户端末尾重复的 metrics 装配块抽成 `ray_clients/metrics_assembly.py::assemble_metrics()`（纯函数，参数全部 keyword-only 且必填，漏传直接 `TypeError`；吞吐量在函数内统一计算）。顺带修复：sagemaker/vertexai 原先把 `INTER_TOKEN_LAT` 存成列表，`finalize_request_metrics()` 做 `/=` 时抛 `TypeError`，现统一为和值。新增 `tests/test_ray_client_metrics.py`（4 函数 / 25 例，假网络+假时钟驱动 5 个客户端），全仓 118 函数 / 153 例全绿；openai/anthropic/litellm 输出经重构前后快照对比逐字段一致。sagemaker/vertexai 仅用假后端验证过，未连真实端点。
 - 2026-11-21（Ray 路线原生 Anthropic 按密钥自动路由）：`token_benchmark_ray.py --llm-api` 默认值改为 `None`，由 `common.resolve_llm_api()` 决定——显式值优先，否则按已配置的密钥判定：只配 `ANTHROPIC_API_KEY` 走原生 `/v1/messages` 客户端，其余（只配 `OPENAI_API_KEY`、两者都配、都没配）仍走 `openai`。`anthropic_messages_client.resolve_endpoint()` 抽成纯函数：`ANTHROPIC_*` 优先，缺失时回退 `OPENAI_API_BASE/KEY`（去尾部 `/v1`，防 `/v1/v1/messages`）。新增 7 个测试函数，全仓 111 函数 / 125 例全绿；实测 `--model anthropic-ccmax/claude-sonnet-5-5` 三条路径（显式 `anthropic`、仅 `ANTHROPIC_*` 自动、仅 `OPENAI_*` 自动 → `openai`）经同一网关均 0 错误。
 - 2026-07-19（高危修复）：**H1** `openai_chat_completions_client.py` 补上 content 分支内 `most_recent_received_token_time = time.monotonic()` 更新，修复逐字延迟(ITL)退化为累计值的测量错误（此前该变量初始化后从未更新）。**H4/H5** `vertexai_client.py`：`response_code` 预置为 `None`（避免 `requests.post` 抛错时 except 分支 `UnboundLocalError` 掩盖真异常）；`GCLOUD_ACCESS_TOKEN` 的 `.strip()` 延后到非空校验之后（避免未设置时 `None.strip()` 抛 `AttributeError` 使友好 `ValueError` 不可达）；去掉重复的 `print(response_code)`。
 - 此前：`anthropic` 由借道 LiteLLM 改为原生 `/v1/messages` 客户端，去中间层以获得更纯净的延迟测量。
