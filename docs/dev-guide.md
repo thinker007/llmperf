@@ -16,6 +16,8 @@ llmperf/
 ├── src/llmperf/
 │   ├── models.py              # RequestConfig 数据模型（统一入参）
 │   ├── common_metrics.py      # 指标 key 常量（两路线共用）
+│   ├── token_accounting.py    # Token 计数、ITL、empty_response 规则（两路线共用）
+│   ├── anthropic_protocol.py  # /v1/messages 协议解析（两路线共用）
 │   ├── ray_llm_client.py      # ★ LLMClient 抽象基类（全仓最重要的契约）
 │   ├── common.py              # ★ 客户端注册表 + 工厂（加厂商的落点）
 │   ├── requests_launcher.py   # Ray ActorPool 调度器
@@ -30,6 +32,7 @@ llmperf/
 │       ├── __main__.py        # CLI 入口
 │       ├── runner.py          # asyncio worker-pool 并发引擎（核心，311 行）
 │       ├── http_client.py     # HTTP 直连模式
+│       ├── record.py          # 单请求记录装配（litellm/直连共用）
 │       ├── prompts.py         # prompt 采样
 │       └── metrics.py         # 指标聚合（纯函数）
 └── tests/                     # 全部纯函数级单测，不连网、不起 Ray
@@ -124,9 +127,9 @@ python -m pytest tests/ -v
 
 CI（`.github/workflows/ci.yml`）在每次 push 和 PR 时运行：`pytest`（Python 3.8 / 3.9 / 3.10）和 `black --check .`（black 25.11.0）。不需要任何 API 密钥。
 
-> ⚠️ 环境提示（2026-07-25）：当前 `.venv` 是 `pydantic 2.4.2 + litellm 1.73.6`，不兼容会让依赖 litellm 的 4 个 benchmark 测试文件 import 失败（收集期报错），只有 18 例核心框架测试能跑。修法：`pip install 'pydantic>=2.5,<3'` 或 `pip install 'litellm==1.61.13'`。修好后应全绿（91 个测试函数）。
+> ⚠️ 环境提示（2026-07-25）：当前 `.venv` 是 `pydantic 2.4.2 + litellm 1.73.6`，不兼容会让依赖 litellm 的 4 个 benchmark 测试文件 import 失败（收集期报错），只有 18 例核心框架测试能跑。修法：`pip install 'pydantic>=2.5,<3'` 或 `pip install 'litellm==1.61.13'`。修好后应全绿。
 
-现状分布：`tests/` 下 10 个文件——`test_benchmark_runner.py`(31) / `test_benchmark_metrics.py`(16) / `test_benchmark_cli.py`(12) / `test_benchmark_http_client.py`(10) / `test_anthropic_messages_client.py`(7) / `test_benchmark_prompts.py`(5) / `test_utils.py`(4) / `test_requests_launcher.py`(3) / `test_common.py`(2) / `test_token_benchmark_ray.py`(1)。
+现状分布（`def test_` 函数数）：`tests/` 下 14 个文件、169 个函数（pytest 展开 235 例）——`test_ray_client_metrics.py`(25) / `test_benchmark_runner.py`(44) / `test_benchmark_metrics.py`(17) / `test_benchmark_http_client.py`(14) / `test_benchmark_cli.py`(12) / `test_anthropic_messages_client.py`(10) / `test_llm_correctness.py`(10) / `test_benchmark_anthropic.py`(8) / `test_ray_inter_token_latency.py`(7) / `test_common.py`(6) / `test_benchmark_prompts.py`(5) / `test_token_benchmark_ray.py`(4) / `test_utils.py`(4) / `test_requests_launcher.py`(3)。
 
 ---
 

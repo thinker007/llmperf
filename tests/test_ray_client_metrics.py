@@ -519,8 +519,9 @@ def run_anthropic(monkeypatch, events):
         ("", _anthropic_usage(100, thinking_tokens=90), 10),
         # reasoning not delivered and no details: local estimate
         (None, _anthropic_usage(100), 2),
-        # reasoning delivered in the stream: every output token is visible
-        ("hmm", _anthropic_usage(100, thinking_tokens=90), 100),
+        # delivered thinking is a summary: local estimate of the delivered text
+        ("hm ", _anthropic_usage(100, thinking_tokens=90), 3),
+        ("hm ", _anthropic_usage(100), 3),
     ],
 )
 def test_anthropic_uses_server_usage(thinking, usage, visible, monkeypatch):
@@ -529,6 +530,7 @@ def test_anthropic_uses_server_usage(thinking, usage, visible, monkeypatch):
     assert final[cm.TOKEN_SOURCE] == "server"
     assert final[cm.NUM_OUTPUT_TOKENS] == 100
     assert final[cm.NUM_VISIBLE_TOKENS] == visible
+    assert final[cm.REQ_OUTPUT_THROUGHPUT] == pytest.approx(100 / final[cm.E2E_LAT])
     assert final[cm.INTER_TOKEN_LAT] == pytest.approx(
         (final[cm.E2E_LAT] - final[cm.TTFT]) / (visible - 1)
     )

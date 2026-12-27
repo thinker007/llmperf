@@ -126,7 +126,7 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 | 空流（无可见文本） | 判 `empty_response` 错误（`assemble_metrics`，已有错误码不覆盖） | 判 `empty_response` 错误 |
 | prompt 随机性 | `random.seed(11111)` **可复现** | 未播种，逐次不同 |
 
-改任何"指标口径"前，先确认改的是哪条路线。**Ray 侧客户端回传的 ITL 只是占位值**（间隔之和），最终值由入口 `token_benchmark_ray.py` 的 `finalize_request_metrics()` 计算；主循环与收尾段共用它，见 §10.2。
+改任何"指标口径"前，先确认改的是哪条路线。**Ray 侧客户端回传的 ITL 只是占位值**（间隔之和），最终值由 `ray_clients/metrics_assembly.py` 的 `finalize_request_metrics()` 计算；压测主循环、收尾段与 `llm_correctness.py` 共用它，见 §10.2。
 
 ---
 
@@ -174,7 +174,7 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 这是全仓最易误读的一处，链路要跨三个文件看：
 1. `openai_chat_completions_client.py:110-119`：每收到一个内容帧，push 一个"距上帧的间隔"进 `time_to_next_token[]`；首帧记为 TTFT。
 2. 客户端经 `metrics_assembly.assemble_metrics()` 落库 `INTER_TOKEN_LAT = sum(time_to_next_token)`，这只是占位值。
-3. `token_benchmark_ray.py` 的 `finalize_request_metrics()` 确定可见 Token 数 `n`（规则见 `llmperf/token_accounting.py`：服务端输出数，隐藏推理时减去推理数；无服务端用量或无法判断时用分词器估算），流式客户端取 `(E2E - TTFT) / (n - 1)`，`n <= 1` 时为 0；请求中途失败（E2E 记 0）也取 0。VertexAI 以 `TTFT = -1` 表明测不到首字延迟，沿用 `占位值 / n`。
+3. `ray_clients/metrics_assembly.py` 的 `finalize_request_metrics()` 确定可见 Token 数 `n`（规则见 `llmperf/token_accounting.py`：服务端输出数，隐藏推理时减去推理数；无服务端用量、无法判断、或原生 Anthropic 下发了 thinking 摘要时用分词器估算。已知限制：LiteLLM 客户端只对 `openai/` 模型请求用量），流式客户端取 `(E2E - TTFT) / (n - 1)`，`n <= 1` 时为 0；请求中途失败（E2E 记 0）也取 0。VertexAI 以 `TTFT = -1` 表明测不到首字延迟，沿用 `占位值 / n`。
 
 首字延迟因此不再计入 ITL。2026-12 之前的 Ray 结果用的是 `间隔之和 / token 数`，与现在的数值不可比。
 

@@ -25,6 +25,7 @@
 | `src/llmperf/benchmark/metrics.py` | **已完成**（Task 2） |
 | `src/llmperf/benchmark/runner.py` | **已完成**（Task 3） |
 | `src/llmperf/benchmark/__main__.py` | **已完成**（Task 4） |
+| `src/llmperf/benchmark/record.py` | **已完成** — `build_record()`：litellm 与 HTTP 直连共用的单请求记录装配 |
 | `src/llmperf/benchmark/http_client.py` | **已完成**（HTTP 直连模式，2026-07-22） |
 | `tests/test_benchmark_prompts.py` | **已完成** — 4 用例 |
 | `tests/test_benchmark_metrics.py` | **已完成** — 14 用例（+A3 空流） |
@@ -91,6 +92,13 @@ async def _dispatch_at(config, text, n_in, max_tokens, offset, start, sem, resul
 # HTTP 直连模式（2026-07-22）：
 def _build_body(config, prompt_text, sampled_max_tokens) -> Dict[str, Any]  # 两条后端共用请求体（纯函数）
 ```
+
+### `record.py`
+```python
+def build_record(*, num_input_tokens, ttft=0.0, e2e=0.0, generated_text="", local_tokens=0,
+                 usage=None, reasoning_delivered=False, error_code=None, error_msg="") -> Dict[str, Any]
+```
+- 计数与 `empty_response` 规则来自 `../token_accounting.py`，与 Ray 路线同一份。
 
 ### `http_client.py`（HTTP 直连模式，2026-07-22 新增）
 ```python

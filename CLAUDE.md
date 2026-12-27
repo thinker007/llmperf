@@ -117,6 +117,7 @@ python -m pytest tests/ -v
 
 ## 变更记录 (Changelog)
 
+- 2026-12-28（benchmark 原生 `/v1/messages`，#10）：`python -m llmperf.benchmark --llm-api anthropic` 直连 `/v1/messages`（闭环、开环、warmup），协议解析在 `llmperf/anthropic_protocol.py`，与 Ray 路线共用；不传该参数时行为不变。
 - 2026-12-28（benchmark 采用服务端用量，issue #8）：litellm 与 HTTP 直连两种方式按与 Ray 路线共用的 `token_accounting.py` 计数和算 ITL；默认请求 `stream_options.include_usage`（`"stream_options": null` 关闭）；记录新增 `number_visible_tokens`、`output_token_source`。新结果不与历史结果可比。
 
 - 2026-12-28（Ray 路线统一 ITL 公式，#6）：流式客户端的 ITL 改为 `(E2E - TTFT) / (可见 Token 数 - 1)`，不大于 1 时为 0，由 `finalize_request_metrics()` 计算；首字延迟不再计入，新旧结果不可比。非流式的 VertexAI 行为不变。

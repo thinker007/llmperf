@@ -19,9 +19,11 @@ from llmperf.common import (
     resolve_llm_api,
 )
 from llmperf.models import RequestConfig
+from llmperf.ray_clients.metrics_assembly import finalize_request_metrics
 from llmperf.requests_launcher import RequestsLauncher
 from llmperf.utils import (
     LLMPerfResults,
+    _get_default_tokenizer,
 )
 
 MAX_RANDOM_NUMBER = 10000
@@ -101,6 +103,11 @@ def llm_correctness(
     print("Mismatched and errored requests.")
     for out in completed_requests:
         metrics, generated_text, completed_request_config = out
+        finalize_request_metrics(
+            metrics,
+            generated_text,
+            lambda text: len(_get_default_tokenizer().encode(text)),
+        )
 
         raw_results.append(
             {

@@ -1,10 +1,19 @@
-from typing import Any, Dict, List, Optional, Union
+"""The two halves of a Ray request's metrics: assembly and finalization.
+
+Clients call ``assemble_metrics``; the entry scripts call
+``finalize_request_metrics`` on what comes back.
+"""
+
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from llmperf import common_metrics
 from llmperf.token_accounting import (
     ServerUsage,
     TOKEN_SOURCE_LOCAL,
     TOKEN_SOURCE_SERVER,
+    classify_empty_response,
+    inter_token_latency,
+    resolve_token_counts,
     server_visible_tokens,
 )
 
@@ -33,15 +42,11 @@ def assemble_metrics(
     Without ``usage`` the output token count is a placeholder (``tokens_received``)
     that ``finalize_request_metrics`` replaces with the local estimate.
 
-    A request with no error code and no visible text is an ``empty_response``
-    error, so it stays out of the latency quantiles. An existing error code
-    is never overwritten.
+    The ``empty_response`` rule is ``token_accounting.classify_empty_response``.
     """
-    if error_code is None and not generated_text:
-        error_code = "empty_response"
-        error_msg = error_msg or "response contained no visible text"
-        if usage is not None:
-            error_msg += " (server output tokens: %d)" % usage.output_tokens
+    error_code, error_msg = classify_empty_response(
+        error_code, error_msg, generated_text, usage
+    )
     output_tokens = tokens_received if usage is None else usage.output_tokens
     return {
         common_metrics.ERROR_CODE: error_code,
@@ -62,3 +67,51 @@ def assemble_metrics(
         ),
         common_metrics.NUM_INPUT_TOKENS: prompt_len,
     }
+
+
+def finalize_request_metrics(
+    request_metrics: Dict[str, Any],
+    gen_text: str,
+    get_token_length: Callable[[str], int],
+) -> Dict[str, Any]:
+    """Settle the output-token-dependent fields of a single request's metrics.
+
+    ``token_benchmark_ray.py`` and ``llm_correctness.py`` turn a client-reported
+    ``request_metrics`` dict plus the raw generated text into the same final
+    shape (output and visible tokens, their source, inter-token latency, total
+    tokens, throughput). Updates ``request_metrics`` in place and returns it.
+
+    Output tokens come from server usage when the client reported it, otherwise
+    from the local estimate (see ``llmperf.token_accounting``). Inter-token
+    latency divides by visible tokens. A non-streaming client reports a negative
+    TTFT because it cannot measure it; its latency stays the mean over all
+    tokens.
+    """
+    server_output = None
+    if request_metrics.get(common_metrics.TOKEN_SOURCE) == TOKEN_SOURCE_SERVER:
+        server_output = request_metrics[common_metrics.NUM_OUTPUT_TOKENS]
+    counts = resolve_token_counts(
+        server_output,
+        request_metrics.get(common_metrics.NUM_VISIBLE_TOKENS),
+        get_token_length(gen_text),
+    )
+    ttft = request_metrics[common_metrics.TTFT]
+    e2e_lat = request_metrics[common_metrics.E2E_LAT]
+    if ttft < 0 and counts.output_tokens:
+        request_metrics[common_metrics.INTER_TOKEN_LAT] /= counts.output_tokens
+    elif ttft >= 0:
+        request_metrics[common_metrics.INTER_TOKEN_LAT] = inter_token_latency(
+            e2e_lat, ttft, counts.visible_tokens
+        )
+    else:
+        request_metrics[common_metrics.INTER_TOKEN_LAT] = 0
+    request_metrics[common_metrics.TOKEN_SOURCE] = counts.source
+    request_metrics[common_metrics.NUM_VISIBLE_TOKENS] = counts.visible_tokens
+    request_metrics[common_metrics.NUM_OUTPUT_TOKENS] = counts.output_tokens
+    request_metrics[common_metrics.NUM_TOTAL_TOKENS] = (
+        request_metrics[common_metrics.NUM_INPUT_TOKENS] + counts.output_tokens
+    )
+    request_metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = (
+        counts.output_tokens / e2e_lat if e2e_lat else 0
+    )
+    return request_metrics

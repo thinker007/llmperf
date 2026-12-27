@@ -99,6 +99,13 @@ def test_cli_help_documents_openai_and_anthropic():
     assert "ANTHROPIC_API_KEY" in help_text
 
 
+class _Tokenizer:
+    """把每个字符当一个 token。"""
+
+    def encode(self, text):
+        return list(text)
+
+
 class _RecordingLauncher:
     """记录发出的 RequestConfig，并让每条请求立即"完成"。"""
 
@@ -109,7 +116,18 @@ class _RecordingLauncher:
 
     def launch_requests(self, cfg):
         self.sent.append(cfg)
-        metrics = {lc.common_metrics.ERROR_CODE: None}
+        cm = lc.common_metrics
+        # 客户端回传的未收尾指标：无服务端用量，帧数作占位，ITL 为间隔之和。
+        metrics = {
+            cm.ERROR_CODE: None,
+            cm.TTFT: 1.0,
+            cm.E2E_LAT: 5.0,
+            cm.INTER_TOKEN_LAT: 5.0,
+            cm.NUM_INPUT_TOKENS: 7,
+            cm.NUM_OUTPUT_TOKENS: 99,
+            cm.NUM_VISIBLE_TOKENS: None,
+            cm.TOKEN_SOURCE: "local_estimate",
+        }
         self._pending.append((metrics, str(cfg.metadata["rnd_number"]), cfg))
 
     def get_next_ready(self, _block=False):
@@ -123,6 +141,7 @@ def _sent_sampling_params(monkeypatch, additional_sampling_params=None):
     )
     monkeypatch.setattr(_RecordingLauncher, "sent", [])
     monkeypatch.setattr(lc, "RequestsLauncher", _RecordingLauncher)
+    monkeypatch.setattr(lc, "_get_default_tokenizer", _Tokenizer)
     lc.llm_correctness(
         model="fake-model",
         additional_sampling_params=additional_sampling_params,
@@ -139,3 +158,25 @@ def test_default_request_does_not_send_temperature(monkeypatch):
 def test_additional_sampling_params_temperature_is_sent(monkeypatch):
     params = _sent_sampling_params(monkeypatch, {"temperature": 0.0})
     assert params["temperature"] == 0.0
+
+
+def test_raw_results_are_finalized_like_the_benchmark_route(monkeypatch):
+    monkeypatch.setattr(
+        lc, "construct_clients", lambda llm_api, num_clients: [object()]
+    )
+    monkeypatch.setattr(_RecordingLauncher, "sent", [])
+    monkeypatch.setattr(lc, "RequestsLauncher", _RecordingLauncher)
+    monkeypatch.setattr(lc, "_get_default_tokenizer", _Tokenizer)
+
+    _, raw_results = lc.llm_correctness(
+        model="fake-model", max_num_completed_requests=1
+    )
+
+    cm = lc.common_metrics
+    metrics = raw_results[0]["metrics"]
+    n = len(raw_results[0]["generated_text"])
+    assert metrics[cm.NUM_OUTPUT_TOKENS] == n
+    assert metrics[cm.NUM_VISIBLE_TOKENS] == n
+    assert metrics[cm.NUM_TOTAL_TOKENS] == 7 + n
+    assert metrics[cm.REQ_OUTPUT_THROUGHPUT] == n / 5.0
+    assert metrics[cm.INTER_TOKEN_LAT] == (4.0 / (n - 1) if n > 1 else 0)

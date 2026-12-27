@@ -4,7 +4,7 @@ Terms follow GLOSSARY.md. This module must not import Ray: the asyncio
 ``benchmark`` package uses it too.
 """
 
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple, Union
 
 # Where a request's output token count came from.
 TOKEN_SOURCE_SERVER = "server"
@@ -16,10 +16,13 @@ class ServerUsage(NamedTuple):
 
     ``output_tokens`` includes reasoning. ``reasoning_tokens`` is None when the
     server gave no breakdown, which is not the same as 0.
+    ``reasoning_is_summary`` is True for protocols whose delivered reasoning
+    text is normally a summary of the reasoning counted in ``output_tokens``.
     """
 
     output_tokens: int
     reasoning_tokens: Optional[int] = None
+    reasoning_is_summary: bool = False
 
 
 class TokenCounts(NamedTuple):
@@ -53,7 +56,11 @@ def parse_anthropic_usage(usage: Any) -> Optional[ServerUsage]:
         return None
     details = usage.get("output_tokens_details")
     reasoning = details.get("thinking_tokens") if isinstance(details, dict) else None
-    return ServerUsage(output_tokens, reasoning if isinstance(reasoning, int) else None)
+    return ServerUsage(
+        output_tokens,
+        reasoning if isinstance(reasoning, int) else None,
+        reasoning_is_summary=True,
+    )
 
 
 def usage_from_litellm_chunks(chunks: List[Any]) -> Optional[ServerUsage]:
@@ -79,18 +86,40 @@ def server_visible_tokens(
     """Visible Token count according to the server, or None if it cannot tell.
 
     ``reasoning_delivered`` says whether reasoning text arrived in the stream.
-    If it did, every output token is visible. If not, the reasoning count is
-    subtracted; without one (or with one exceeding the output count) hidden
-    reasoning cannot be ruled out, so the caller must use its local estimate.
+    If it did, every output token is visible, unless that text is only a
+    summary, which leaves the count to the local estimate. If it did not, the
+    reasoning count is subtracted; without one (or with one exceeding the output
+    count) hidden reasoning cannot be ruled out, so the caller must use its
+    local estimate.
     """
     if usage is None:
         return None
     if reasoning_delivered:
-        return usage.output_tokens
+        return None if usage.reasoning_is_summary else usage.output_tokens
     reasoning = usage.reasoning_tokens
     if reasoning is None or reasoning > usage.output_tokens:
         return None
     return usage.output_tokens - reasoning
+
+
+def classify_empty_response(
+    error_code: Optional[Union[int, str]],
+    error_msg: str,
+    generated_text: str,
+    usage: Optional[ServerUsage],
+) -> Tuple[Optional[Union[int, str]], str]:
+    """``(error_code, error_msg)`` after applying the ``empty_response`` rule.
+
+    A request with no error code and no visible text is an ``empty_response``
+    error, so it stays out of the latency quantiles. An existing error code is
+    never overwritten.
+    """
+    if error_code is not None or generated_text:
+        return error_code, error_msg
+    error_msg = error_msg or "response contained no visible text"
+    if usage is not None:
+        error_msg += " (server output tokens: %d)" % usage.output_tokens
+    return "empty_response", error_msg
 
 
 def resolve_token_counts(

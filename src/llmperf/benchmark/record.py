@@ -8,6 +8,7 @@ from typing import Any, Dict, Optional
 from llmperf import common_metrics as cm
 from llmperf.token_accounting import (
     ServerUsage,
+    classify_empty_response,
     resolve_token_counts,
     server_visible_tokens,
 )
@@ -29,11 +30,9 @@ def build_record(
 
     无错误码且没有可见文本的请求记为 ``empty_response``；已有错误码不覆盖。
     """
-    if error_code is None and not generated_text:
-        error_code = "empty_response"
-        error_msg = error_msg or "response contained no visible text"
-        if usage is not None:
-            error_msg += " (server output tokens: %d)" % usage.output_tokens
+    error_code, error_msg = classify_empty_response(
+        error_code, error_msg, generated_text, usage
+    )
     counts = resolve_token_counts(
         None if usage is None else usage.output_tokens,
         server_visible_tokens(usage, reasoning_delivered),

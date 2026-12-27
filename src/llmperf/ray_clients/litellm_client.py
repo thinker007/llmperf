@@ -1,32 +1,14 @@
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 import ray
 
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import assemble_metrics
 from llmperf.token_accounting import (
-    ServerUsage,
-    parse_openai_usage,
+    usage_from_litellm_chunks,
     with_include_usage,
 )
-
-
-def server_usage_from_chunks(chunks: List[Any]) -> Optional[ServerUsage]:
-    """Server usage among the chunks a LiteLLM stream kept, or None.
-
-    Read the stream wrapper's ``chunks``, not the usage chunk it emits at the
-    end: that one holds LiteLLM's own token estimate when the provider reported
-    nothing. The first chunk is skipped because a usage there is only an opening
-    count (Anthropic's ``message_start``).
-    """
-    for chunk in reversed(chunks[1:]):
-        usage = getattr(chunk, "usage", None)
-        if usage is not None:
-            return parse_openai_usage(
-                usage if isinstance(usage, dict) else usage.model_dump()
-            )
-    return None
 
 
 @ray.remote
@@ -128,7 +110,7 @@ class LiteLLMClient(LLMClient):
             error_code=error_code,
             error_msg=error_msg,
             generated_text=generated_text,
-            usage=server_usage_from_chunks(getattr(response, "chunks", [])),
+            usage=usage_from_litellm_chunks(getattr(response, "chunks", [])),
             reasoning_delivered=reasoning_delivered,
         )
 

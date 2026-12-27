@@ -174,9 +174,10 @@ def test_api_key_env_override(monkeypatch, tmp_path):
     [
         (_stream(output_tokens=100, thinking_tokens=90), 100, 10, "server"),
         (
-            _stream(thinking="hmm", output_tokens=100, thinking_tokens=90),
+            # 下发的 thinking 通常只是摘要：可见数取下发文本的本地估算。
+            _stream(thinking="hmm ", output_tokens=100, thinking_tokens=90),
             100,
-            100,
+            3,
             "server",
         ),
         # 没有 message_delta 用量时，message_start 的开场计数不能采用。
