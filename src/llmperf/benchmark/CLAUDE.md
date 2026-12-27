@@ -154,7 +154,7 @@ run_benchmark(config) -> (results: List[Dict], wall_clock_s: float)
 **与旧 Ray 路线的关键指标口径差异（已生效，非纸面设计）**：
 
 - **Inter-Token Latency**：`(E2E_LAT - TTFT) / (NUM_VISIBLE_TOKENS - 1)`（不大于 1 时为 0），与 Ray 路线共用 `llmperf.token_accounting.inter_token_latency`。走本地估算时两条路线分词器不同，数值不可直接比较。
-- **服务端用量（issue #8）**：两种后端默认带 `stream_options.include_usage`（`_build_body` 内 `with_include_usage`，`"stream_options": null` 关闭）。记录由 `record.py::build_record()` 统一装配，含 `number_visible_tokens` 与 `output_token_source`。litellm 路径只从 `response.chunks` 读用量：下发的分块被删掉了 `usage`，末尾重组帧在服务端没给时是 litellm 的估算。
+- **服务端用量（issue #8）**：两种后端默认带 `stream_options.include_usage`（`_build_body` 内 `with_include_usage`，`"stream_options": null` 关闭）。记录由 `record.py::build_record()` 统一装配，含 `number_visible_tokens` 与 `output_token_source`。litellm 路径只从 `response.chunks` 读用量（`token_accounting.usage_from_litellm_chunks()`，跳过首块占位）：下发的分块被删掉了 `usage`，末尾重组帧在服务端没给时是 litellm 的估算。
 - **并发模型**：旧版"派发一批 N 个再一起等"（历史上因此产生过 #59 并发数塌陷 bug）；本模块钉死用 worker-pool，在途请求数稳定等于 N。
 
 **错误分类（2026-07-15 硬化后）**：单请求 `error_code` 取值口径——异常路径取 `str(e.status_code)`（含合法的 `"0"`，仅 `None` 时落 `"unknown"`，A4）；成功返回但零 token 的空流落 `"empty_response"`（A3，语义变更：此前计为成功）。这两类都会被 `summarize` 计入 `number_errors` / `error_code_frequency`。

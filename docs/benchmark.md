@@ -65,7 +65,7 @@ litellm 与 HTTP 直连两种方式都默认请求服务端用量（`stream_opti
 - **输出 Token 数**以服务端用量为准（含推理内容），吞吐量用它；缺失时退回本地估算。individual 记录的 `output_token_source` 为 `server` 或 `local_estimate`。
 - **ITL** = `(E2E - TTFT) / (可见 Token 数 - 1)`，不大于 1 时为 0。可见 Token 数记在 `number_visible_tokens`：推理内容未下发时，取服务端输出数减推理 Token 数；服务端没给推理明细时改用本地估算。
 - **关闭**：网关不接受该字段时传 `--additional-sampling-params '{"stream_options": null}'`。litellm 方式下，发往官方 OpenAI 地址时 litellm 1.61.13 仍会自行补上该字段；网关地址请用 `OPENAI_API_BASE`（或 `--api-base` 走直连），此时不发送。
-- litellm 在服务端没给用量时会自己估一个末帧，本工具不采用它，只认原始分块里的用量。
+- litellm 在服务端没给用量时会自己估一个末帧，本工具不采用它，只认原始分块里的用量；首个分块里的用量视为开场占位，同样不采用。
 
 ## 与原 Ray 版（`token_benchmark_ray.py`）的差异
 

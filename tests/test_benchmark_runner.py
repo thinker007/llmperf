@@ -912,3 +912,12 @@ def test_build_body_requests_usage_by_default_and_null_removes_it():
     }
     config = _config(additional_sampling_params={"stream_options": None})
     assert "stream_options" not in runner._build_body(config, "p", 1)
+
+
+def test_litellm_skips_opening_usage_of_truncated_stream(monkeypatch):
+    # 首块用量只是开场占位（Anthropic message_start）；流被截断时不能当真。
+    first = _sse_chunk({"role": "assistant", "content": "Hello"}, usage=_usage(1))
+    frames = [first, _sse_chunk({"content": " big world"}), _sse_chunk({}, "stop")]
+    record, _ = _run_litellm(monkeypatch, frames)
+    assert record[cm.TOKEN_SOURCE] == "local_estimate"
+    assert record[cm.NUM_OUTPUT_TOKENS] == 3

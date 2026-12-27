@@ -45,7 +45,7 @@ from the Ray version above.
 - The results may not correlate with users’ workloads.
 
 ### OpenAI Compatible APIs
-The `openai` client and both `benchmark` backends ask for server token usage (`stream_options.include_usage`) and count output tokens from it, falling back to a local tokenizer when it is missing (`output_token_source` in each result says which). For a gateway that rejects the field, pass `--additional-sampling-params '{"stream_options": null}'`.
+The `openai`, `anthropic` and `litellm` clients and both `benchmark` backends count output tokens from server usage (OpenAI-compatible requests ask for it with `stream_options.include_usage`), falling back to a local tokenizer when it is missing (`output_token_source` in each result says which). For a gateway that rejects the field, pass `--additional-sampling-params '{"stream_options": null}'`.
 
 ```bash
 export OPENAI_API_KEY=secret_abcdefg

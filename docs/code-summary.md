@@ -122,7 +122,7 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 | 指标 | Ray 路线 | benchmark 路线 |
 |---|---|---|
 | ITL | `(e2e - ttft) / (可见 token 数 - 1)`；非流式的 VertexAI 测不到 TTFT，仍为总耗时对输出 token 的均值 | `(e2e - ttft) / (可见 token 数 - 1)` |
-| 输出 Token 数 | OpenAI 客户端以服务端用量为准（含推理），缺失及其他客户端用固定 Llama 分词器估算；来源记在 `output_token_source` | 服务端用量为准，缺失时 `litellm.token_counter`（随模型变）；来源同样记录 |
+| 输出 Token 数 | OpenAI/Anthropic/LiteLLM 客户端以服务端用量为准（含推理），缺失时及 SageMaker/VertexAI 用固定 Llama 分词器估算；来源记在 `output_token_source` | 服务端用量为准，缺失时 `litellm.token_counter`（随模型变）；来源同样记录 |
 | 空流（无可见文本） | 判 `empty_response` 错误（`assemble_metrics`，已有错误码不覆盖） | 判 `empty_response` 错误 |
 | prompt 随机性 | `random.seed(11111)` **可复现** | 未播种，逐次不同 |
 

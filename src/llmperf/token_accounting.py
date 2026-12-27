@@ -4,7 +4,7 @@ Terms follow GLOSSARY.md. This module must not import Ray: the asyncio
 ``benchmark`` package uses it too.
 """
 
-from typing import Any, Dict, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 # Where a request's output token count came from.
 TOKEN_SOURCE_SERVER = "server"
@@ -38,6 +38,39 @@ def parse_openai_usage(usage: Any) -> Optional[ServerUsage]:
     details = usage.get("completion_tokens_details")
     reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
     return ServerUsage(output_tokens, reasoning if isinstance(reasoning, int) else None)
+
+
+def parse_anthropic_usage(usage: Any) -> Optional[ServerUsage]:
+    """Read the ``usage`` of a Messages API ``message_delta`` event.
+
+    Its counts are cumulative. The one in ``message_start`` is only an opening
+    placeholder for the output count, so do not pass that here.
+    """
+    if not isinstance(usage, dict):
+        return None
+    output_tokens = usage.get("output_tokens")
+    if not isinstance(output_tokens, int):
+        return None
+    details = usage.get("output_tokens_details")
+    reasoning = details.get("thinking_tokens") if isinstance(details, dict) else None
+    return ServerUsage(output_tokens, reasoning if isinstance(reasoning, int) else None)
+
+
+def usage_from_litellm_chunks(chunks: List[Any]) -> Optional[ServerUsage]:
+    """Server usage among the chunks a LiteLLM stream kept, or None.
+
+    Pass the stream wrapper's ``chunks``, not the usage chunk it emits at the
+    end: that one holds LiteLLM's own token estimate when the provider reported
+    nothing. The first chunk is skipped because a usage there is only an opening
+    count (Anthropic's ``message_start``).
+    """
+    for chunk in reversed(chunks[1:]):
+        usage = getattr(chunk, "usage", None)
+        if usage is not None:
+            return parse_openai_usage(
+                usage if isinstance(usage, dict) else usage.model_dump()
+            )
+    return None
 
 
 def server_visible_tokens(

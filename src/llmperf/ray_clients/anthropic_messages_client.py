@@ -9,6 +9,7 @@ import requests
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import assemble_metrics
+from llmperf.token_accounting import parse_anthropic_usage
 
 # Anthropic requires max_tokens; fall back to this when the caller omits it.
 DEFAULT_MAX_TOKENS = 512
@@ -103,6 +104,8 @@ class AnthropicMessagesClient(LLMClient):
         generated_text = ""
         error_msg = ""
         total_request_time = 0
+        usage = None
+        reasoning_delivered = False
 
         error_code = None
 
@@ -140,6 +143,9 @@ class AnthropicMessagesClient(LLMClient):
                         error_response_code = error.get("type", "")
                         raise RuntimeError(error_msg)
 
+                    if data.get("type") == "message_delta":
+                        usage = parse_anthropic_usage(data.get("usage")) or usage
+
                     delta_text = extract_delta_text(data)
                     if delta_text:
                         if ttft == 0:
@@ -152,6 +158,8 @@ class AnthropicMessagesClient(LLMClient):
                         most_recent_received_token_time = time.monotonic()
                         tokens_received += 1
                         generated_text += delta_text
+                        if data["delta"]["type"] == "thinking_delta":
+                            reasoning_delivered = True
 
             total_request_time = time.monotonic() - start_time
 
@@ -174,6 +182,8 @@ class AnthropicMessagesClient(LLMClient):
             error_code=error_code,
             error_msg=error_msg,
             generated_text=generated_text,
+            usage=usage,
+            reasoning_delivered=reasoning_delivered,
         )
 
         return metrics, generated_text, request_config

@@ -227,12 +227,19 @@ happy-path 代码最爱做的假设是"流式返回的每个 delta 都是我预�
 - **测 Ray Actor 的小技巧**：`SomeClient.__ray_metadata__.modified_class` 能拿到 `@ray.remote` 包装背后的类，直接在进程内调用，不用启动 Ray。"Actor 不好测"往往只是没找到这扇侧门。
 - **边界**：sagemaker/vertexai 只用假后端验证过，拿到真实端点后仍应跑一次端到端。
 
-## 十三、"账单是服务端开的，还是收银员猜的？"（2026-12-28）
+## 十三、账单上的数字是谁填的（issue #9）
+
+让 Anthropic 和 LiteLLM 客户端读服务端用量，看着只是"多读一个字段"，实际有两处坑，像餐厅账单上混进了服务员的心算。
+
+- **litellm 会替服务端填数**：服务端没给用量时，它在流末尾照样发一个 `usage`，数字是它自己估的。直接读，估算值就被贴上 `server` 标签。原样的服务端数字在流对象的 `response.chunks` 里，读那里。
+- **Anthropic 分两次报账**：`message_start` 里的 `output_tokens` 只是开场占位（常是 1），`message_delta` 里的累计值才是结果。流中途被截断时只剩占位值，必须退回本地估算。
+- **经验**：假对象只会按你的想象回答。这两个坑都是用真实的 litellm 加假 HTTP 传输（`httpx.MockTransport`）跑出来的，不联网，但库的行为是真的。
+- **隐患**：`response.chunks` 是 litellm 的内部属性，升级 litellm 时靠这几个测试兜底。
+
+## 十四、"账单是服务端开的，还是收银员猜的？"（2026-12-28）
 
 `benchmark` 以前自己数收到的文字来算 token。推理模型把思考过程藏起来时，它只看到最后那几个字，吞吐量被严重低估。现在直接问服务端要账单（`stream_options.include_usage`），没给才自己估，并在每条记录里写明是哪一种（`output_token_source`）。
 
-- **坑：库会替你"脑补"账单。** litellm 1.61.13 在服务端没给用量时，仍会在流末尾吐出一个 `usage`，数字是它自己估的，长得和真账单一模一样。照着读就会把估算标成 `server`。真账单只在原始分块 `response.chunks` 里。
-- **怎么发现的**：没有凭记忆写，而是给真实的 litellm 接一个假 transport（`httpx.MockTransport`），喂几种响应看它吐什么。测试也沿用这招，升级 litellm 时行为一变就会变红。
+- **同一个坑，两条路线都踩**：litellm 脑补账单、首块占位用量（见上一节），所以读法收进了 `token_accounting.py`。
 - **ITL 的分母**：吞吐用全部输出 token，逐字延迟只能用真正下发的可见 token。把藏起来的思考也算进分母，ITL 会漂亮得不真实。
 - **关不掉的边角**：发往官方 OpenAI 地址时 litellm 会自己补上 `stream_options`；会拒绝这个字段的通常是自建网关，走 `OPENAI_API_BASE` 时就不会补。
-

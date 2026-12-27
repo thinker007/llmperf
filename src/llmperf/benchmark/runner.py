@@ -20,8 +20,7 @@ from llmperf.benchmark import http_client
 from llmperf.benchmark.prompts import sample_output_len, sample_prompt
 from llmperf.benchmark.record import build_record
 from llmperf.token_accounting import (
-    ServerUsage,
-    parse_openai_usage,
+    usage_from_litellm_chunks,
     with_include_usage,
 )
 
@@ -90,20 +89,6 @@ def _build_body(
     }
     body.update(config.additional_sampling_params or {})
     return with_include_usage(body)
-
-
-def _server_usage(response: Any) -> Optional[ServerUsage]:
-    """从 litellm 流的原始分块里取服务端用量，没有则 None。
-
-    只认 ``response.chunks``（litellm 1.61.13 会从下发的分块里删掉 usage，
-    并在末尾补一个重组帧——服务端没给时那是 litellm 自己的估算）。
-    """
-    usage = None
-    for chunk in getattr(response, "chunks", []):
-        raw = getattr(chunk, "usage", None)
-        if raw is not None:
-            usage = parse_openai_usage(raw.model_dump()) or usage
-    return usage
 
 
 async def _single_request(
@@ -175,7 +160,7 @@ async def _single_request(
                     reasoning_delivered = True
         e2e = time.monotonic() - start
         local_tokens = token_counter(model=config.model, text=generated_text)
-        usage = _server_usage(response)
+        usage = usage_from_litellm_chunks(getattr(response, "chunks", []))
     except Exception as e:  # 修正源码吞噬 bug：从 e 真实提取（spec §13）。
         error_msg = str(e)
         sc = getattr(e, "status_code", None)
