@@ -1,9 +1,14 @@
 """runner.py 单测：mock acompletion 异步流式，用 asyncio.run 驱动（无 pytest-asyncio）。"""
 
 import asyncio
+import functools
+import json
 import time
 
+import httpx
+import litellm
 import pytest
+from openai import AsyncOpenAI
 
 from llmperf import common_metrics as cm
 from llmperf.benchmark import runner
@@ -790,3 +795,129 @@ def test_http_direct_warmup_routes_through_http_client(monkeypatch):
     )
     assert sync_calls["n"] == 6  # 2 warmup + 4 measurement，全走 HTTP 直连
     assert len(results) == 4
+
+
+# ---- 服务端用量 (issue #8)：真实 litellm + 假 transport，不走网络 ----
+
+
+def _sse_chunk(delta=None, finish_reason=None, usage=None):
+    chunk = {
+        "id": "x",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "gpt-4o",
+        "choices": [],
+    }
+    if delta is not None:
+        chunk["choices"] = [
+            {"index": 0, "delta": delta, "finish_reason": finish_reason}
+        ]
+    if usage is not None:
+        chunk["usage"] = usage
+    return chunk
+
+
+def _usage(output, reasoning=None):
+    usage = {"prompt_tokens": 9, "completion_tokens": output, "total_tokens": output}
+    if reasoning is not None:
+        usage["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+    return usage
+
+
+_TEXT_FRAMES = [
+    _sse_chunk({"role": "assistant", "content": "Hello"}),
+    _sse_chunk({"content": " world"}),
+    _sse_chunk({}, "stop"),
+]
+
+
+def _run_litellm(monkeypatch, frames, **config_kw):
+    """返回 (记录, 实际发出的请求体)。"""
+    sent = {}
+
+    def _handler(request):
+        sent.update(json.loads(request.content))
+        body = "".join("data: %s\n\n" % json.dumps(f) for f in frames)
+        return httpx.Response(
+            200,
+            content=body + "data: [DONE]\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+
+    client = AsyncOpenAI(
+        api_key="k",
+        base_url="http://fake.invalid/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    monkeypatch.setattr(
+        runner, "acompletion", functools.partial(litellm.acompletion, client=client)
+    )
+    monkeypatch.setattr(runner, "token_counter", lambda model, text: len(text.split()))
+    record = asyncio.run(
+        runner._single_request(_config(**config_kw), "prompt", 3, 50),
+    )
+    return record, sent
+
+
+def test_litellm_counts_from_server_usage(monkeypatch):
+    record, sent = _run_litellm(
+        monkeypatch, _TEXT_FRAMES + [_sse_chunk(usage=_usage(100, 90))]
+    )
+    assert record[cm.ERROR_CODE] is None
+    assert record[cm.NUM_OUTPUT_TOKENS] == 100
+    assert record[cm.NUM_VISIBLE_TOKENS] == 10
+    assert record[cm.TOKEN_SOURCE] == "server"
+    assert sent["stream_options"] == {"include_usage": True}
+
+
+def test_litellm_ignores_its_own_usage_estimate(monkeypatch):
+    # litellm 在服务端没给用量时会自己估一个末帧，那不是服务端用量。
+    record, _ = _run_litellm(monkeypatch, _TEXT_FRAMES)
+    assert record[cm.NUM_OUTPUT_TOKENS] == 2
+    assert record[cm.TOKEN_SOURCE] == "local_estimate"
+
+
+def test_litellm_delivered_reasoning_is_visible(monkeypatch):
+    frames = [_sse_chunk({"role": "assistant", "reasoning_content": "think"})]
+    frames += _TEXT_FRAMES + [_sse_chunk(usage=_usage(100, 90))]
+    record, _ = _run_litellm(monkeypatch, frames)
+    assert record[cm.NUM_VISIBLE_TOKENS] == 100
+
+
+def test_litellm_empty_response_reports_server_output_tokens(monkeypatch):
+    frames = [
+        _sse_chunk({"role": "assistant", "content": ""}),
+        _sse_chunk({}, "stop"),
+        _sse_chunk(usage=_usage(100, 100)),
+    ]
+    record, _ = _run_litellm(monkeypatch, frames)
+    assert record[cm.ERROR_CODE] == "empty_response"
+    assert "server output tokens: 100" in record[cm.ERROR_MSG]
+
+
+def test_stream_options_null_disables_usage_request(monkeypatch):
+    # 与 Ray 路线同一开关。api_base 指向网关时 litellm 不会自行补回该字段。
+    monkeypatch.setenv("OPENAI_API_BASE", "http://fake.invalid/v1")
+    _, sent = _run_litellm(
+        monkeypatch,
+        _TEXT_FRAMES,
+        additional_sampling_params={"stream_options": None},
+    )
+    assert "stream_options" not in sent
+
+
+def test_build_body_requests_usage_by_default_and_null_removes_it():
+    assert runner._build_body(_config(), "p", 1)["stream_options"] == {
+        "include_usage": True
+    }
+    config = _config(additional_sampling_params={"stream_options": None})
+    assert "stream_options" not in runner._build_body(config, "p", 1)
+
+
+def test_litellm_skips_opening_usage_of_truncated_stream(monkeypatch):
+    # 首块用量只是开场占位（Anthropic message_start）；流被截断时不能当真。
+    first = _sse_chunk({"role": "assistant", "content": "Hello"}, usage=_usage(1))
+    frames = [first, _sse_chunk({"content": " big world"}), _sse_chunk({}, "stop")]
+    record, _ = _run_litellm(monkeypatch, frames)
+    assert record[cm.TOKEN_SOURCE] == "local_estimate"
+    assert record[cm.NUM_OUTPUT_TOKENS] == 3

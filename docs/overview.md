@@ -19,7 +19,7 @@
 | **吞吐** | 每秒产出 token 数 | `request_output_throughput_token_per_s` |
 | **错误率** | 失败请求占比（没有任何可见文本的响应记为 `empty_response`，也算失败，不进延迟分位数） | `error_rate` |
 
-Ray 路线的 `openai`、`anthropic`、`litellm` 客户端读取服务端用量（OpenAI 兼容请求默认带 `stream_options.include_usage`），输出 Token 数和吞吐以它为准；缺失时退回本地估算，每个请求的 `output_token_source` 记录来源。网关不接受该字段时传 `--additional-sampling-params '{"stream_options": null}'`。
+Ray 路线的 `openai`、`anthropic`、`litellm` 客户端与 `benchmark`（litellm / HTTP 直连）读取服务端用量（OpenAI 兼容请求默认带 `stream_options.include_usage`），输出 Token 数和吞吐以它为准；缺失时退回本地估算，每个请求的 `output_token_source` 记录来源。网关不接受该字段时传 `--additional-sampling-params '{"stream_options": null}'`（benchmark 的 litellm 方式细节见 [benchmark.md](./benchmark.md)）。
 
 外加一个**正确性校验**工具（`llm_correctness.py`）：把随机数字转成英文单词，让模型转回数字，核对是否一致——用来验证模型在长上下文/高并发下是否「说胡话」。它默认不发送 `temperature`，多次运行的结果可能有波动；需要时用 `--additional-sampling-params '{"temperature": 0.0}'` 传入。
 

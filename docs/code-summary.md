@@ -104,7 +104,7 @@ run_benchmark    ← 调度入口，闭环/开环二选一
 - 同样带空 choices 守卫和 empty_response 判定。
 
 ### `metrics.py` — 聚合（纯函数，无网络）
-- `derive_request_metrics`：补单请求派生指标。**ITL 口径 = `(e2e-ttft)/(out-1)`**（spec §7 决策 2，与 Ray 流式客户端一致）。
+- `derive_request_metrics`：补单请求派生指标。**ITL = `(e2e-ttft)/(可见 token 数-1)`**，与 Ray 路线共用 `token_accounting.inter_token_latency()`；token 计数由 `benchmark/record.py::build_record()` 装配。
 - `summarize`：仅对成功请求算分位数（p25/50/75/90/95/99，`statistics.quantiles` inclusive 法）/均值/极值/标准差；错误按 code 计频；整体吞吐/错误率/完成速率。
 - 除零统一口径 `_safe_div`（分母≤0 返回 `None`）；n=0/1 的分位数/标准差都有安全分支。
 - 开环记录才写 `SCHED_DELAY`/`ACHIEVED_REQUEST_RATE` 块，闭环 summary 键集合逐字节不变（向后兼容）。
@@ -121,8 +121,8 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 
 | 指标 | Ray 路线 | benchmark 路线 |
 |---|---|---|
-| ITL | `(e2e - ttft) / (可见 token 数 - 1)`；非流式的 VertexAI 测不到 TTFT，仍为总耗时对输出 token 的均值 | `(e2e - ttft) / (out - 1)` |
-| 输出 Token 数 | OpenAI/Anthropic/LiteLLM 客户端以服务端用量为准（含推理），缺失时及 SageMaker/VertexAI 用固定 Llama 分词器估算；来源记在 `output_token_source` | `litellm.token_counter`（随模型变） |
+| ITL | `(e2e - ttft) / (可见 token 数 - 1)`；非流式的 VertexAI 测不到 TTFT，仍为总耗时对输出 token 的均值 | `(e2e - ttft) / (可见 token 数 - 1)` |
+| 输出 Token 数 | OpenAI/Anthropic/LiteLLM 客户端以服务端用量为准（含推理），缺失时及 SageMaker/VertexAI 用固定 Llama 分词器估算；来源记在 `output_token_source` | 服务端用量为准，缺失时 `litellm.token_counter`（随模型变）；来源同样记录 |
 | 空流（无可见文本） | 判 `empty_response` 错误（`assemble_metrics`，已有错误码不覆盖） | 判 `empty_response` 错误 |
 | prompt 随机性 | `random.seed(11111)` **可复现** | 未播种，逐次不同 |
 

@@ -235,3 +235,11 @@ happy-path 代码最爱做的假设是"流式返回的每个 delta 都是我预�
 - **Anthropic 分两次报账**：`message_start` 里的 `output_tokens` 只是开场占位（常是 1），`message_delta` 里的累计值才是结果。流中途被截断时只剩占位值，必须退回本地估算。
 - **经验**：假对象只会按你的想象回答。这两个坑都是用真实的 litellm 加假 HTTP 传输（`httpx.MockTransport`）跑出来的，不联网，但库的行为是真的。
 - **隐患**：`response.chunks` 是 litellm 的内部属性，升级 litellm 时靠这几个测试兜底。
+
+## 十四、"账单是服务端开的，还是收银员猜的？"（2026-12-28）
+
+`benchmark` 以前自己数收到的文字来算 token。推理模型把思考过程藏起来时，它只看到最后那几个字，吞吐量被严重低估。现在直接问服务端要账单（`stream_options.include_usage`），没给才自己估，并在每条记录里写明是哪一种（`output_token_source`）。
+
+- **同一个坑，两条路线都踩**：litellm 脑补账单、首块占位用量（见上一节），所以读法收进了 `token_accounting.py`。
+- **ITL 的分母**：吞吐用全部输出 token，逐字延迟只能用真正下发的可见 token。把藏起来的思考也算进分母，ITL 会漂亮得不真实。
+- **关不掉的边角**：发往官方 OpenAI 地址时 litellm 会自己补上 `stream_options`；会拒绝这个字段的通常是自建网关，走 `OPENAI_API_BASE` 时就不会补。

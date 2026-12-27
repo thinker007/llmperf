@@ -1,5 +1,7 @@
 """http_client.py 单测：纯函数 SSE 解析 + 同步请求函数（monkeypatch requests.post，无网络）。"""
 
+import json
+
 import requests
 
 from llmperf import common_metrics as cm
@@ -178,3 +180,56 @@ def test_single_request_sync_missing_api_key_env_omits_auth_header(monkeypatch, 
     )
     assert captured["headers"] == {}
     assert "NO_SUCH_KEY_VAR" in capsys.readouterr().err
+
+
+# ---- 服务端用量 (issue #8) ----
+
+
+def _run_http(monkeypatch, lines, local_count=lambda model, text: len(text.split())):
+    monkeypatch.setattr(
+        http_client.requests, "post", lambda url, **kw: _FakeResponse(lines=lines)
+    )
+    monkeypatch.setattr(http_client, "token_counter", local_count)
+    return http_client.single_request_sync(
+        model="my-model",
+        api_base="http://localhost:8000/v1",
+        api_key_env="MY_API_KEY",
+        num_input_tokens=5,
+        request_timeout=30.0,
+        body={},
+    )
+
+
+def _usage_frame(output, reasoning=None):
+    usage = {"completion_tokens": output}
+    if reasoning is not None:
+        usage["completion_tokens_details"] = {"reasoning_tokens": reasoning}
+    return ("data: %s" % json.dumps({"choices": [], "usage": usage})).encode()
+
+
+def test_http_counts_from_server_usage(monkeypatch):
+    result = _run_http(monkeypatch, _sse("Hello", " world") + [_usage_frame(100, 90)])
+    assert result[cm.NUM_OUTPUT_TOKENS] == 100
+    assert result[cm.NUM_VISIBLE_TOKENS] == 10
+    assert result[cm.TOKEN_SOURCE] == "server"
+
+
+def test_http_falls_back_to_local_estimate(monkeypatch):
+    result = _run_http(monkeypatch, _sse("Hello", " world"))
+    assert result[cm.NUM_OUTPUT_TOKENS] == 2
+    assert result[cm.NUM_VISIBLE_TOKENS] == 2
+    assert result[cm.TOKEN_SOURCE] == "local_estimate"
+
+
+def test_http_delivered_reasoning_is_visible(monkeypatch):
+    reasoning = b'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}'
+    result = _run_http(
+        monkeypatch, [reasoning] + _sse("answer") + [_usage_frame(100, 90)]
+    )
+    assert result[cm.NUM_VISIBLE_TOKENS] == 100
+
+
+def test_http_empty_response_reports_server_output_tokens(monkeypatch):
+    result = _run_http(monkeypatch, [_usage_frame(100, 100)])
+    assert result[cm.ERROR_CODE] == "empty_response"
+    assert "server output tokens: 100" in result[cm.ERROR_MSG]

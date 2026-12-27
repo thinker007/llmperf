@@ -117,6 +117,8 @@ python -m pytest tests/ -v
 
 ## 变更记录 (Changelog)
 
+- 2026-12-28（benchmark 采用服务端用量，issue #8）：litellm 与 HTTP 直连两种方式按与 Ray 路线共用的 `token_accounting.py` 计数和算 ITL；默认请求 `stream_options.include_usage`（`"stream_options": null` 关闭）；记录新增 `number_visible_tokens`、`output_token_source`。新结果不与历史结果可比。
+
 - 2026-12-28（Ray 路线统一 ITL 公式，#6）：流式客户端的 ITL 改为 `(E2E - TTFT) / (可见 Token 数 - 1)`，不大于 1 时为 0，由 `finalize_request_metrics()` 计算；首字延迟不再计入，新旧结果不可比。非流式的 VertexAI 行为不变。
 - 2026-12-27（`llm_correctness.py` 默认不再发送 `temperature`，issue #5）：采样参数只来自 `--additional-sampling-params`，只接受默认温度的模型不再 400；代价是不匹配率可能随机波动。`test_llm_correctness.py` 新增 2 例（默认不含、显式传入照发）。下方 2026-11-21 条目里“固定发 `temperature: 0.0`”的注意事项已失效。
 - 2026-12-27（Ray 客户端指标装配收口）：5 个客户端末尾重复的 metrics 装配块抽成 `ray_clients/metrics_assembly.py::assemble_metrics()`（纯函数，参数全部 keyword-only 且必填，漏传直接 `TypeError`；吞吐量在函数内统一计算）。顺带修复：sagemaker/vertexai 原先把 `INTER_TOKEN_LAT` 存成列表，`finalize_request_metrics()` 做 `/=` 时抛 `TypeError`，现统一为和值。新增 `tests/test_ray_client_metrics.py`（4 函数 / 25 例，假网络+假时钟驱动 5 个客户端），全仓 118 函数 / 153 例全绿；openai/anthropic/litellm 输出经重构前后快照对比逐字段一致。sagemaker/vertexai 仅用假后端验证过，未连真实端点。
