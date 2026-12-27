@@ -62,7 +62,7 @@ python -m llmperf.benchmark \
 
 - **并发引擎**：asyncio worker-pool 替代 Ray + threading，零重依赖。
 - **分词器**：`litellm.token_counter`（按 model 精确计）替代固定 Llama 分词器。
-- **⚠️ ITL 口径不同**：本模块 `ITL = (e2e − ttft) / (output_tokens − 1)`，语义纯净、与 output token 口径一致；原 Ray 版是 `sum(time_to_next_token) / chunk数`（首项含 TTFT、分母用 chunk 数）。**两者数值不可直接对比。**
+- **ITL 公式**：`ITL = (e2e − ttft) / (output_tokens − 1)`，与 Ray 版流式客户端一致（VertexAI 除外）。两者的 token 计数口径仍不同，**数值不可直接对比**。
 - **`--timeout` 语义**：整体测试时长上限，到点停止派发新请求，不 cancel 在途请求；已发出的请求等其自然完成后计入统计。单个请求透传给底层 HTTP 的超时是**当前剩余预算**（`--timeout` 减去已耗时），而非每个请求都重新拿满一个 `--timeout`——这样临近整体预算末尾发出的慢请求不会再独占一整个超时窗口。
 
 ## 健壮性行为（2026-07-15 硬化）

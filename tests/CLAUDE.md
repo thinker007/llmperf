@@ -29,7 +29,8 @@ CI（`.github/workflows/ci.yml`）在 push 和 PR 时于 Python 3.8 / 3.9 / 3.10
 | `test_requests_launcher.py` | `src/llmperf/requests_launcher.py` 阻塞取结果 | 3 | **M2：空池阻塞快速失败（`StopIteration`）而非热自旋**、正常排空、非阻塞取结果 |
 | `test_ray_client_metrics.py` | 5 个 Ray 客户端的 `llm_request` 指标输出 | 4 | 取 `__ray_metadata__.modified_class` 在进程内直接调用（不起 Ray），假网络/假时钟；成功与失败两路径键集合一致、`INTER_TOKEN_LAT` 为标量、输出能通过 `finalize_request_metrics()` |
 | `test_llm_correctness.py` | `llm_correctness.py` 除零防护 + 默认参数契约 | 4 | 超时零完成场景不崩溃、`error_rate`/`mismatch_rate` 归 0（对应上游 open issue #87 同族缺陷）；**默认 `llm_api` ∈ `SUPPORTED_APIS`（发现 D）**、docstring 不再提未注册的 `"chat"` |
-| `test_token_benchmark_ray.py` | `token_benchmark_ray.py` 收尾段结果污染 + ITL 除数一致性 + 横幅转义 | 4 | 收尾段 `dict` 结果用 `append` 而非 `extend`，不被污染成键字符串列表；**主循环 ITL 用重算 token 数而非陈旧客户端计数（发现 A）**、主循环与收尾段 ITL 数值一致；**结果横幅不再含非法转义 `\R`（发现 E）** |
+| `test_ray_inter_token_latency.py` | Ray 路线 ITL 公式（`finalize_request_metrics()`） | 7 | 流式客户端 `(E2E - TTFT) / (可见 Token 数 - 1)`、不大于 1 时为 0、中途失败不为负；VertexAI 仍取均值，0 token 时为 0 |
+| `test_token_benchmark_ray.py` | `token_benchmark_ray.py` 收尾段结果污染 + ITL 两路径一致性 + 横幅转义 | 4 | 收尾段 `dict` 结果用 `append` 而非 `extend`，不被污染成键字符串列表；**主循环 ITL 用重算 token 数而非陈旧客户端计数（发现 A）**、主循环与收尾段 ITL 数值一致；**结果横幅不再含非法转义 `\R`（发现 E）** |
 
 > ⚠️ **warmup CLI 接线当前处于未提交的回退状态**：`test_benchmark_runner.py` 里的 warmup 相测试（库层 `BenchmarkConfig.num_warmup_requests`）仍在且全绿，但 `test_benchmark_cli.py` 中原有的 `--num-warmup-requests` CLI 级用例已被工作区撤销——即 warmup 功能目前只能通过直接构造 `BenchmarkConfig` 使用，不接 CLI。详见根 `docs/code-summary.md` 文首提示。
 
@@ -50,6 +51,7 @@ CI（`.github/workflows/ci.yml`）在 push 和 PR 时于 Python 3.8 / 3.9 / 3.10
 
 ## 变更记录 (Changelog)
 
+- 2026-12-28（Ray 路线统一 ITL 公式，#6）：新增 `test_ray_inter_token_latency.py`；`test_token_benchmark_ray.py` 的 ITL 断言改为新公式。
 - 2026-12-27（`llm_correctness.py` 默认不再发送 `temperature`，issue #5）：采样参数只来自 `--additional-sampling-params`，只接受默认温度的模型不再 400；代价是不匹配率可能随机波动。`test_llm_correctness.py` 新增 2 例（默认不含、显式传入照发）。下方 2026-11-21 条目里“固定发 `temperature: 0.0`”的注意事项已失效。
 - 2026-12-27（Ray 客户端指标装配收口）：5 个客户端末尾重复的 metrics 装配块抽成 `ray_clients/metrics_assembly.py::assemble_metrics()`（纯函数，参数全部 keyword-only 且必填，漏传直接 `TypeError`；吞吐量在函数内统一计算）。顺带修复：sagemaker/vertexai 原先把 `INTER_TOKEN_LAT` 存成列表，`finalize_request_metrics()` 做 `/=` 时抛 `TypeError`，现统一为和值。新增 `tests/test_ray_client_metrics.py`（4 函数 / 25 例，假网络+假时钟驱动 5 个客户端），全仓 118 函数 / 153 例全绿；openai/anthropic/litellm 输出经重构前后快照对比逐字段一致。sagemaker/vertexai 仅用假后端验证过，未连真实端点。
 - 2026-11-21（`llm_correctness.py` 按密钥自动选协议）：`--llm-api` 默认改 `None`，复用 `common.resolve_llm_api(args.llm_api, os.environ)`；help 文案抽成 `common.LLM_API_HELP` 由两个脚本共用（DRY）。`test_llm_correctness.py` 新增 3 例（默认 `None`、接线、help 写明 openai/anthropic）。全仓 114 函数 / 128 例全绿；实测仅 `ANTHROPIC_*` → anthropic、仅 `OPENAI_*` → openai。注意：该脚本固定发 `temperature: 0.0`，只接受 `temperature=1` 的模型会 400，需 `--additional-sampling-params '{"temperature": 1}'`。

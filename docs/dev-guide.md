@@ -137,7 +137,7 @@ CI（`.github/workflows/ci.yml`）在每次 push 和 PR 时运行：`pytest`（P
 | **不准用 Python 3.10+ 语法**（`list[str]`、`X \| None`），一律 `typing.List/Dict/Tuple/Optional` | `pyproject.toml` 硬约束 `>=3.8,<3.11`，尤其 `benchmark/` 内 |
 | **`benchmark/runner.py` 禁止 `asyncio.gather` 批处理**，必须 worker-pool | 历史上 Ray 版因批处理语义踩过上游 #59 bug（「一批全完成才能发下一批」），约束刻在注释里 |
 | **提交前跑 `black`** | `bash pre-commit.sh`，无自定义配置走默认规则 |
-| **改指标口径前先确认改的是哪条路线** | 两路线 ITL/token 口径已知不一致，混改会污染报告 |
+| **改指标口径前先确认改的是哪条路线** | 两路线 token 计数口径已知不一致，混改会污染报告 |
 
 ---
 

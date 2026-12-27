@@ -23,7 +23,7 @@ llmperf 是一把量化 LLM API **性能**（TTFT 首字延迟、ITL 逐字延�
 | 依赖 | ray / pandas / transformers | 零新增依赖（仅 litellm + requests） |
 | token 计数 | 固定 Llama 分词器（跨模型口径统一） | `litellm.token_counter` |
 
-**两条路线指标口径不完全一致**（尤其 ITL 公式，见 §6），跨路线不要直接对比数字。
+**两条路线指标口径不完全一致**（尤其 token 计数，见 §6），跨路线不要直接对比数字。
 
 ---
 
@@ -104,7 +104,7 @@ run_benchmark    ← 调度入口，闭环/开环二选一
 - 同样带空 choices 守卫和 empty_response 判定。
 
 ### `metrics.py` — 聚合（纯函数，无网络）
-- `derive_request_metrics`：补单请求派生指标。**ITL 口径 = `(e2e-ttft)/(out-1)`**（spec §7 决策 2，与 Ray 版不同——这是两路线口径差异的根源）。
+- `derive_request_metrics`：补单请求派生指标。**ITL 口径 = `(e2e-ttft)/(out-1)`**（spec §7 决策 2，与 Ray 流式客户端一致）。
 - `summarize`：仅对成功请求算分位数（p25/50/75/90/95/99，`statistics.quantiles` inclusive 法）/均值/极值/标准差；错误按 code 计频；整体吞吐/错误率/完成速率。
 - 除零统一口径 `_safe_div`（分母≤0 返回 `None`）；n=0/1 的分位数/标准差都有安全分支。
 - 开环记录才写 `SCHED_DELAY`/`ACHIEVED_REQUEST_RATE` 块，闭环 summary 键集合逐字节不变（向后兼容）。
@@ -121,12 +121,12 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 
 | 指标 | Ray 路线 | benchmark 路线 |
 |---|---|---|
-| ITL | 客户端回传 `sum(time_to_next_token)`（≈E2E），入口再 **`/= 输出token数`** 得逐字均值 | `(e2e - ttft) / (out - 1)` **有意修正** |
+| ITL | `(e2e - ttft) / (可见 token 数 - 1)`；非流式的 VertexAI 测不到 TTFT，仍为总耗时对输出 token 的均值 | `(e2e - ttft) / (out - 1)` |
 | token 计数 | 固定 Llama 分词器 | `litellm.token_counter`（随模型变） |
 | 空流（无可见文本） | 判 `empty_response` 错误（`assemble_metrics`，已有错误码不覆盖） | 判 `empty_response` 错误 |
 | prompt 随机性 | `random.seed(11111)` **可复现** | 未播种，逐次不同 |
 
-改任何"指标口径"前，先确认改的是哪条路线。**Ray 侧 ITL 不是"间隔之和"本身**：客户端 `openai_chat_completions_client.py:135` 存的是间隔求和（注释直言"约等于 E2E"），真正的逐字延迟是在入口 `token_benchmark_ray.py` 再除以输出 token 数得到的——这条除法是口径的关键一步。**两条代码路径（主循环/收尾）曾经除数不一致（发现 A），已于 2026-09-10 修复**：两处都改调同一个 `finalize_request_metrics()`，不会再出现同一批请求走两条路得到不同 ITL 的情况，详见 §11。
+改任何"指标口径"前，先确认改的是哪条路线。**Ray 侧客户端回传的 ITL 只是占位值**（间隔之和），最终值由入口 `token_benchmark_ray.py` 的 `finalize_request_metrics()` 计算；主循环与收尾段共用它，见 §10.2。
 
 ---
 
@@ -173,10 +173,10 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 
 这是全仓最易误读的一处，链路要跨三个文件看：
 1. `openai_chat_completions_client.py:110-119`：每收到一个内容帧，push 一个"距上帧的间隔"进 `time_to_next_token[]`；首帧记为 TTFT。
-2. 同文件 `:135` 落库：`INTER_TOKEN_LAT = sum(time_to_next_token)`——**存的是间隔之和**，注释自己都写"这应该约等于 E2E，先放这儿"。
-3. `token_benchmark_ray.py:121` 入口二次加工：`request_metrics[INTER_TOKEN_LAT] /= request_metrics[NUM_OUTPUT_TOKENS]`——**再除以输出 token 数**，此刻分母还是客户端回传的 `tokens_received`（数流帧数）。
+2. 客户端经 `metrics_assembly.assemble_metrics()` 落库 `INTER_TOKEN_LAT = sum(time_to_next_token)`，这只是占位值。
+3. `token_benchmark_ray.py` 的 `finalize_request_metrics()` 用分词器重算可见 token 数 `n`，流式客户端取 `(E2E - TTFT) / (n - 1)`，`n <= 1` 时为 0；请求中途失败（E2E 记 0）也取 0。VertexAI 以 `TTFT = -1` 表明测不到首字延迟，沿用 `占位值 / n`。
 
-也就是说 Ray 侧最终报出的 ITL ≈ `(逐帧间隔之和) / 帧数` = **逐字平均延迟**，而不是原始的"间隔之和"。§6 表格已据此更正。
+首字延迟因此不再计入 ITL。2026-12 之前的 Ray 结果用的是 `间隔之和 / token 数`，与现在的数值不可比。
 
 ### 10.3 审计发现清单
 

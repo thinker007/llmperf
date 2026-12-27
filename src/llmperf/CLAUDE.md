@@ -110,7 +110,8 @@ token_benchmark_ray.py
   → 用 LlamaTokenizerFast 对 generated_text 重新计数，覆盖客户端自己数的 tokens_received
     （只有 Anthropic/OpenAI/LiteLLM 客户端逐 delta 自增的计数会被这一步覆盖；
      SageMaker/VertexAI 客户端本身就已经用 Llama tokenizer 计数）
-  → 重算 INTER_TOKEN_LAT / NUM_TOTAL_TOKENS / REQ_OUTPUT_THROUGHPUT
+  → finalize_request_metrics() 重算 INTER_TOKEN_LAT / NUM_TOTAL_TOKENS / REQ_OUTPUT_THROUGHPUT
+    （ITL = (E2E - TTFT) / (可见 Token 数 - 1)，不大于 1 时为 0；非流式的 VertexAI 仍取均值）
   → metrics_summary() 用 pandas 算分位数 + 错误率
   → LLMPerfResults 包装 + flatten_dict + json.dump 落盘
 ```
