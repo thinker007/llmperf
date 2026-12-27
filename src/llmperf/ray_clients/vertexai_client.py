@@ -108,6 +108,7 @@ class VertexAIClient(LLMClient):
             prompt_len=prompt_len,
             error_code=error_code,
             error_msg=error_msg,
+            generated_text=generated_text,
         )
 
         return metrics, generated_text, request_config

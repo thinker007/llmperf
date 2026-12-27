@@ -17,7 +17,7 @@
 | **ITL** | 逐字延迟：token 之间的平均间隔 | `inter_token_latency_s` |
 | **E2E** | 端到端延迟：整条请求从发出到收完 | `end_to_end_latency_s` |
 | **吞吐** | 每秒产出 token 数 | `request_output_throughput_token_per_s` |
-| **错误率** | 失败请求占比 | `error_rate` |
+| **错误率** | 失败请求占比（没有任何可见文本的响应记为 `empty_response`，也算失败，不进延迟分位数） | `error_rate` |
 
 外加一个**正确性校验**工具（`llm_correctness.py`）：把随机数字转成英文单词，让模型转回数字，核对是否一致——用来验证模型在长上下文/高并发下是否「说胡话」。
 
