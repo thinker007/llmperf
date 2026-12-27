@@ -49,9 +49,9 @@ def finalize_request_metrics(
     num_output_tokens = get_token_length(gen_text)
     ttft = request_metrics[common_metrics.TTFT]
     e2e_lat = request_metrics[common_metrics.E2E_LAT]
-    if ttft < 0:
-        request_metrics[common_metrics.INTER_TOKEN_LAT] /= max(num_output_tokens, 1)
-    elif num_output_tokens > 1:
+    if ttft < 0 and num_output_tokens:
+        request_metrics[common_metrics.INTER_TOKEN_LAT] /= num_output_tokens
+    elif ttft >= 0 and num_output_tokens > 1:
         # A request that failed mid-stream has a TTFT but E2E=0.
         request_metrics[common_metrics.INTER_TOKEN_LAT] = max(e2e_lat - ttft, 0) / (
             num_output_tokens - 1

@@ -41,6 +41,10 @@ def test_non_streaming_response_keeps_the_mean_over_output_tokens():
     assert _finalize(ttft=-1, e2e=6.0, text="a b c", gap_sum=6.0) == 2.0
 
 
+def test_non_streaming_response_without_tokens_gives_zero():
+    assert _finalize(ttft=-1, e2e=6.0, text="", gap_sum=6.0) == 0
+
+
 @pytest.mark.parametrize("name", ["openai", "anthropic", "litellm", "sagemaker"])
 def test_streaming_clients_use_the_unified_formula(name, monkeypatch):
     metrics, text = run_client(name, False, monkeypatch)
