@@ -80,10 +80,20 @@ def _fake_post(monkeypatch, module, response):
     monkeypatch.setattr(module, "requests", fake)
 
 
-def run_client(name, fail, monkeypatch, texts=("one ", "two"), post=None):
+def run_client(
+    name,
+    fail,
+    monkeypatch,
+    texts=("one ", "two"),
+    post=None,
+    completion=None,
+    invoke=None,
+):
     """Drive one client's ``llm_request`` and return ``(metrics, text)``.
 
-    ``post`` replaces ``requests.post`` for clients that use ``requests``.
+    ``post`` replaces ``requests.post`` for clients that use ``requests``,
+    ``completion`` replaces ``litellm.completion`` and ``invoke`` replaces the
+    SageMaker streaming call.
     """
     status = 500 if fail else 200
     if name == "openai":
@@ -109,7 +119,7 @@ def run_client(name, fail, monkeypatch, texts=("one ", "two"), post=None):
         module, cls = litellm_client, "LiteLLMClient"
         import litellm
 
-        def completion(**kwargs):
+        def fake_completion(**kwargs):
             if fail:
                 raise RuntimeError("boom")
             return [
@@ -119,7 +129,7 @@ def run_client(name, fail, monkeypatch, texts=("one ", "two"), post=None):
                 for t in texts
             ]
 
-        monkeypatch.setattr(litellm, "completion", completion)
+        monkeypatch.setattr(litellm, "completion", completion or fake_completion)
         monkeypatch.setattr(
             litellm, "validate_environment", lambda model: {"missing_keys": []}
         )
@@ -128,13 +138,15 @@ def run_client(name, fail, monkeypatch, texts=("one ", "two"), post=None):
         for var in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION_NAME"):
             monkeypatch.setenv(var, "x")
 
-        def invoke(**kwargs):
+        def fake_invoke(**kwargs):
             if fail:
                 raise RuntimeError("boom")
             body = json.dumps([{"generation": {"content": "".join(texts)}}]).encode()
             return {"Body": [{"PayloadPart": {"Bytes": body + b"\n"}}]}
 
-        runtime = types.SimpleNamespace(invoke_endpoint_with_response_stream=invoke)
+        runtime = types.SimpleNamespace(
+            invoke_endpoint_with_response_stream=invoke or fake_invoke
+        )
         monkeypatch.setattr(
             module, "boto3", types.SimpleNamespace(client=lambda *a, **k: runtime)
         )
@@ -248,3 +260,49 @@ def test_empty_response_counts_as_error_and_skips_latency_stats(monkeypatch):
     assert summary[cm.ERROR_RATE] == 0.5
     assert "empty_response" in summary[cm.ERROR_CODE_FREQ]
     assert summary[cm.TTFT]["min"] == ok[cm.TTFT]
+
+
+class _ProviderError(Exception):
+    def __init__(self, message, status_code):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@pytest.mark.parametrize(
+    "error, code",
+    [
+        (_ProviderError("rate limited", 429), 429),
+        (ConnectionError("connection refused"), -1),
+    ],
+)
+def test_litellm_failure_records_message_and_status_code(error, code, monkeypatch):
+    def completion(**kwargs):
+        raise error
+
+    metrics, _ = run_client("litellm", True, monkeypatch, completion=completion)
+
+    assert metrics[cm.ERROR_MSG] == str(error)
+    assert metrics[cm.ERROR_CODE] == code
+
+
+@pytest.mark.parametrize(
+    "parts, ttft",
+    [
+        # Fails before any line: there is no first token to time.
+        ([], 0),
+        # Fails after one line: fake clock ticks 1 (start), 2, 3 (first line).
+        ([b"[\n"], 2.0),
+    ],
+)
+def test_sagemaker_stream_failure_reports_relative_ttft(parts, ttft, monkeypatch):
+    def body():
+        for part in parts:
+            yield {"PayloadPart": {"Bytes": part}}
+        raise ConnectionError("stream reset")
+
+    metrics, _ = run_client(
+        "sagemaker", True, monkeypatch, invoke=lambda **kwargs: {"Body": body()}
+    )
+
+    assert metrics[cm.TTFT] == ttft
+    assert metrics[cm.ERROR_MSG] == "stream reset"

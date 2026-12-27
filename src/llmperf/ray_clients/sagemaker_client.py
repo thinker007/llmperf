@@ -83,13 +83,13 @@ class SageMakerClient(LLMClient):
 
             event_stream = response["Body"]
             json_byte = b""
-            for line, ttft, _ in LineIterator(event_stream):
+            for line, first_line_time, _ in LineIterator(event_stream):
+                ttft = first_line_time - start_time
                 json_byte += line
                 time_to_next_token.append(
                     time.monotonic() - most_recent_received_token_time
                 )
                 most_recent_received_token_time = time.monotonic()
-            ttft = ttft - start_time
             resp = json.loads(json_byte)
             total_request_time = time.monotonic() - start_time
             generated_text = resp[0]["generation"]["content"]
