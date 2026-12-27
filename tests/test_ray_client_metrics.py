@@ -39,8 +39,10 @@ PROMPT_LEN = 7
 
 
 class _Tokenizer:
-    def encode(self, text):
-        return text.split()
+    def encode(self, text, add_special_tokens=True):
+        # Llama 分词器默认在开头加 BOS。
+        bos = ["<s>"] if add_special_tokens else []
+        return bos + text.split()
 
 
 class _Response:
@@ -664,3 +666,11 @@ def test_litellm_empty_response_reports_server_output_tokens(monkeypatch):
 
     assert final[cm.ERROR_CODE] == "empty_response"
     assert "server output tokens: 64" in final[cm.ERROR_MSG]
+
+
+@pytest.mark.parametrize("name", ["sagemaker", "vertexai"])
+@pytest.mark.parametrize("texts, expected", [(("one ", "two"), 2), (("",), 0)])
+def test_local_count_excludes_special_tokens(name, texts, expected, monkeypatch):
+    metrics, _ = run_client(name, False, monkeypatch, texts=texts)
+
+    assert metrics[cm.NUM_OUTPUT_TOKENS] == expected

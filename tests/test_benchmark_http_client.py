@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 import requests
 
 from llmperf import common_metrics as cm
@@ -233,3 +234,15 @@ def test_http_empty_response_reports_server_output_tokens(monkeypatch):
     result = _run_http(monkeypatch, [_usage_frame(100, 100)])
     assert result[cm.ERROR_CODE] == "empty_response"
     assert "server output tokens: 100" in result[cm.ERROR_MSG]
+
+
+@pytest.mark.parametrize("code, expected", [(529, "529"), (None, "-1")])
+def test_http_in_stream_error_marks_request_failed(monkeypatch, code, expected):
+    error = {"error": {"message": "Overloaded", "code": code}}
+    frame = ("data: %s" % json.dumps(error)).encode()
+
+    for content in (["Hello", " world"], []):
+        result = _run_http(monkeypatch, _sse(*content)[:-1] + [frame])
+
+        assert result[cm.ERROR_CODE] == expected
+        assert result[cm.ERROR_MSG] == "Overloaded"

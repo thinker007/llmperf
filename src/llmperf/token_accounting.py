@@ -31,6 +31,15 @@ class TokenCounts(NamedTuple):
     source: str
 
 
+def count_text_tokens(tokenizer: Any, text: str) -> int:
+    """Local estimate of ``text`` with a Hugging Face tokenizer.
+
+    Special tokens are left out: the Llama tokenizer would add BOS, so that
+    empty text counts 1.
+    """
+    return len(tokenizer.encode(text, add_special_tokens=False))
+
+
 def parse_openai_usage(usage: Any) -> Optional[ServerUsage]:
     """Read a Chat Completions ``usage`` object; None if it has no output count."""
     if not isinstance(usage, dict):

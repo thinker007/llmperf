@@ -102,8 +102,10 @@ def test_cli_help_documents_openai_and_anthropic():
 class _Tokenizer:
     """把每个字符当一个 token。"""
 
-    def encode(self, text):
-        return list(text)
+    def encode(self, text, add_special_tokens=True):
+        # Llama 分词器默认在开头加 BOS。
+        bos = ["<s>"] if add_special_tokens else []
+        return bos + list(text)
 
 
 class _RecordingLauncher:

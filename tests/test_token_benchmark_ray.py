@@ -29,8 +29,10 @@ from llmperf import common_metrics as cm
 
 
 class _FakeTok:
-    def encode(self, text):
-        return list(text)
+    def encode(self, text, add_special_tokens=True):
+        # Llama 分词器默认在开头加 BOS。
+        bos = ["<s>"] if add_special_tokens else []
+        return bos + list(text)
 
 
 class _FakeTokCls:

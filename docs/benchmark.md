@@ -99,6 +99,7 @@ litellm 与 OpenAI 兼容直连都默认请求服务端用量（`stream_options.
 ## 健壮性行为（2026-07-15 硬化）
 
 - **空响应计为失败**：请求成功返回但没有任何可见文本时，记 `error_code = "empty_response"`、计入错误率、不进延迟分位数；有服务端用量时错误信息附服务端输出 Token 数。
+- **流内错误计为失败**：HTTP 直连下，流里出现 `{"error": {...}}` 帧（即使前面已有内容、流也正常结束）记该错误的 `code` 与 `message`；`code` 为 null 时记 `-1`，与 Ray 版 OpenAI 客户端一致。
 - **单请求错误隔离**：任何单个请求内部抛出的异常都会被就地转成一条带 `error_code`/`error_msg` 的失败记录，不会中断并发池里的其他请求。错误码取自异常的 `status_code`（保留合法的 `0`，仅在缺失时才记 `"unknown"`）。
 - **`--metadata` 校验与优先级**：格式必须是 `key=value`（逗号分隔多项）；某项缺 `=` 会直接报错退出（退出码 2）。用户 metadata 键若与内建汇总字段（`model` / `num_concurrent_requests` / `timestamp` / `litellm_version`）撞名，会被忽略并在 stderr 打印告警——内建字段永远优先。
 - **数值参数下限**：`--num-concurrent-requests` 与 `--max-num-completed-requests` 必须 ≥ 1，`--timeout` 必须 > 0；否则报错退出（退出码 2），不再静默跑出一份空报告。

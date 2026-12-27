@@ -22,6 +22,7 @@ from llmperf.common import (
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import finalize_request_metrics
 from llmperf.requests_launcher import RequestsLauncher
+from llmperf.token_accounting import count_text_tokens
 from llmperf.utils import (
     randomly_sample_sonnet_lines_prompt,
     LLMPerfResults,
@@ -69,7 +70,7 @@ def get_token_throughput_latencies(
     tokenizer = LlamaTokenizerFast.from_pretrained(
         "hf-internal-testing/llama-tokenizer"
     )
-    get_token_length = lambda text: len(tokenizer.encode(text))
+    get_token_length = lambda text: count_text_tokens(tokenizer, text)
 
     if not additional_sampling_params:
         additional_sampling_params = {}

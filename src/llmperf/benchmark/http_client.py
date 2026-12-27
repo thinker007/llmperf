@@ -85,21 +85,26 @@ def _build_headers(api_key_env: str) -> Dict[str, str]:
 _Event = Tuple[Optional[str], bool, Optional[ServerUsage]]
 
 
+class _StreamError(Exception):
+    """流内 error 事件；status_code 复用错误码提取逻辑。"""
+
+    def __init__(self, error_code: Any, message: str) -> None:
+        super().__init__(message)
+        self.status_code = error_code
+
+
 def _read_openai_event(data: Dict[str, Any]) -> _Event:
+    error = data.get("error")
+    if error:
+        # "code": null 记 -1（同 Ray 客户端）；留 None 会被判成 empty_response。
+        code = error.get("code")
+        raise _StreamError(-1 if code is None else code, error.get("message", ""))
     # usage 末帧的 choices 为空，与取文本互不影响。
     return (
         extract_delta_text(data),
         has_reasoning_delta(data),
         parse_openai_usage(data.get("usage")),
     )
-
-
-class _StreamError(Exception):
-    """流内 error 事件；status_code 复用错误码提取逻辑。"""
-
-    def __init__(self, error_type: str, message: str) -> None:
-        super().__init__(message)
-        self.status_code = error_type
 
 
 def _read_anthropic_event(data: Dict[str, Any]) -> _Event:

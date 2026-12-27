@@ -11,6 +11,7 @@ from transformers import LlamaTokenizerFast
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import assemble_metrics
+from llmperf.token_accounting import count_text_tokens
 
 
 @ray.remote
@@ -93,7 +94,7 @@ class SageMakerClient(LLMClient):
             resp = json.loads(json_byte)
             total_request_time = time.monotonic() - start_time
             generated_text = resp[0]["generation"]["content"]
-            tokens_received = len(self.tokenizer.encode(generated_text))
+            tokens_received = count_text_tokens(self.tokenizer, generated_text)
 
         except Exception as e:
             print(f"Warning Or Error: {e}")

@@ -74,6 +74,7 @@ def construct_clients(llm_api, num_clients):
 - `server_visible_tokens()`：推理内容已下发则可见数 = 输出数（原生 Anthropic 例外：下发的通常是摘要，返回 `None` 走本地估算，由 `ServerUsage.reasoning_is_summary` 标记）；未下发则减去推理数；没有推理明细（或明细大于输出数）返回 `None`，即 ITL 改用本地估算。
 - `classify_empty_response()`：无错误码且无可见文本记为 `empty_response`（两条路线共用）。
 - `resolve_token_counts()`：服务端用量优先，缺失时（含“有文本却报 0”）退回本地估算，并给出来源。
+- `count_text_tokens()`：Ray 路线对**生成文本**的本地估算，不含特殊 token（Llama 分词器默认加 BOS，空串会算成 1）。prompt 采样长度不走它，保持原口径。
 - `usage_from_litellm_chunks()`：从 LiteLLM 流的原始 `chunks` 取服务端用量，跳过首块占位。
 - 使用方：Ray 的 OpenAI/Anthropic/LiteLLM 客户端与 `benchmark/`（两种后端）。
 - `inter_token_latency()`：`(E2E - TTFT) / (可见 Token 数 - 1)`。

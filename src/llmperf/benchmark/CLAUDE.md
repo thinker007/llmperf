@@ -172,6 +172,8 @@ run_benchmark(config) -> (results: List[Dict], wall_clock_s: float)
 
 **错误分类（2026-07-15 硬化后）**：单请求 `error_code` 取值口径——异常路径取 `str(e.status_code)`（含合法的 `"0"`，仅 `None` 时落 `"unknown"`，A4）；成功返回但零 token 的空流落 `"empty_response"`（A3，语义变更：此前计为成功）。这两类都会被 `summarize` 计入 `number_errors` / `error_code_frequency`。
 
+HTTP 直连的 OpenAI 流内 `{"error": ...}` 帧记为失败：`error_code` 取帧里的 `code`（null 记 `"-1"`），不论此前是否已收到内容。
+
 ## 测试与质量
 
 | 测试文件 | 用例数 | 覆盖点 |

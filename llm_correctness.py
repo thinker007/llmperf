@@ -21,6 +21,7 @@ from llmperf.common import (
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import finalize_request_metrics
 from llmperf.requests_launcher import RequestsLauncher
+from llmperf.token_accounting import count_text_tokens
 from llmperf.utils import (
     LLMPerfResults,
     _get_default_tokenizer,
@@ -106,7 +107,7 @@ def llm_correctness(
         finalize_request_metrics(
             metrics,
             generated_text,
-            lambda text: len(_get_default_tokenizer().encode(text)),
+            lambda text: count_text_tokens(_get_default_tokenizer(), text),
         )
 
         raw_results.append(

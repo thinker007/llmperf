@@ -10,6 +10,7 @@ from transformers import LlamaTokenizerFast
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import assemble_metrics
+from llmperf.token_accounting import count_text_tokens
 
 
 @ray.remote
@@ -88,7 +89,7 @@ class VertexAIClient(LLMClient):
             # output from the endpoint is in the form:
             # {"predictions": ["Input: ... \nOutput:\n ..."]}
             generated_text = response.json()["predictions"][0].split("\nOutput:\n")[1]
-            tokens_received = len(self.tokenizer.encode(generated_text))
+            tokens_received = count_text_tokens(self.tokenizer, generated_text)
             ttft = -1
             time_to_next_token = [
                 total_request_time / tokens_received for _ in range(tokens_received)
