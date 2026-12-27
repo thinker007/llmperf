@@ -122,6 +122,8 @@ class FooClient(LLMClient):
 python -m pytest tests/ -v
 ```
 
+CI（`.github/workflows/ci.yml`）在每次 push 和 PR 时运行：`pytest`（Python 3.8 / 3.9 / 3.10）和 `black --check .`（black 25.11.0）。不需要任何 API 密钥。
+
 > ⚠️ 环境提示（2026-07-25）：当前 `.venv` 是 `pydantic 2.4.2 + litellm 1.73.6`，不兼容会让依赖 litellm 的 4 个 benchmark 测试文件 import 失败（收集期报错），只有 18 例核心框架测试能跑。修法：`pip install 'pydantic>=2.5,<3'` 或 `pip install 'litellm==1.61.13'`。修好后应全绿（91 个测试函数）。
 
 现状分布：`tests/` 下 10 个文件——`test_benchmark_runner.py`(31) / `test_benchmark_metrics.py`(16) / `test_benchmark_cli.py`(12) / `test_benchmark_http_client.py`(10) / `test_anthropic_messages_client.py`(7) / `test_benchmark_prompts.py`(5) / `test_utils.py`(4) / `test_requests_launcher.py`(3) / `test_common.py`(2) / `test_token_benchmark_ray.py`(1)。

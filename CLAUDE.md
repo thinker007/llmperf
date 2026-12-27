@@ -88,6 +88,8 @@ python llm_correctness.py --model "meta-llama/Llama-2-7b-chat-hf" \
 bash pre-commit.sh   # 内部执行 black . -q
 ```
 
+CI：`.github/workflows/ci.yml` 在每次 push 和 PR 时运行 `pytest`（Python 3.8/3.9/3.10）与 `black --check .`。black 固定为 25.11.0（`requirements-dev.txt` 与 workflow 两处同步修改）。
+
 ## 测试策略
 
 测试框架为 `pytest`（作为运行时依赖声明在 `pyproject.toml`，而非 dev 依赖；`requirements-dev.txt` 中只有 `black`）。运行全部测试：
