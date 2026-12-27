@@ -160,7 +160,7 @@ CI（`.github/workflows/ci.yml`）在每次 push 和 PR 时运行：`pytest`（P
 |---|---|---|
 | 并发原语 | Ray Actor + `ActorPool` + `threading.Thread` | 纯 asyncio worker-pool |
 | 加厂商 | 上面 §3 的注册表流程 | 直接改 `runner.py` 的请求体构造（litellm/HTTP 两后端） |
-| token 计数 | OpenAI 客户端优先用服务端用量，否则固定 Llama 分词器（规则见 `token_accounting.py`） | `litellm.token_counter`（随模型变） |
+| token 计数 | OpenAI 客户端优先用服务端用量，否则固定 Llama 分词器（规则见 `token_accounting.py`） | 优先用服务端用量，否则 `litellm.token_counter`（同一套规则） |
 | 依赖 | ray / pandas / transformers | 零新增（仅 litellm + requests） |
 
 两条路线**零侵入并存**：共享指标常量、独立运行，改一条不动另一条。加冷门厂商走 Ray 路线的注册表；优化轻量/开环/直连能力走 benchmark 路线。

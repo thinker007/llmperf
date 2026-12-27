@@ -69,6 +69,7 @@ def construct_clients(llm_api, num_clients):
 - `ServerUsage` / `parse_openai_usage()`：读取服务端用量；`with_include_usage()`：给请求体加 `stream_options.include_usage`（`"stream_options": null` 去掉该字段）。
 - `server_visible_tokens()`：推理内容已下发则可见数 = 输出数；未下发则减去推理数；没有推理明细（或明细大于输出数）返回 `None`，即 ITL 改用本地估算。
 - `resolve_token_counts()`：服务端用量优先，缺失时（含“有文本却报 0”）退回本地估算，并给出来源。
+- 使用方：Ray 的 OpenAI 客户端与 `benchmark/record.py`（两种后端）。
 - `inter_token_latency()`：`(E2E - TTFT) / (可见 Token 数 - 1)`。
 
 ### `common_metrics.py`

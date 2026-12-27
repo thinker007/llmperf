@@ -58,16 +58,25 @@ python -m llmperf.benchmark \
 - summary 新增 `backend` 键（`"http"` 或 `"litellm"`，始终写入）；设置了 `--api-base` 时额外写入 `api_base` 键回显。
 - 闭环、开环（`--request-rate`）两种调度模式都可以叠加 `--api-base` 使用，管线其余部分（指标聚合、CLI 参数、落盘）零改动。
 
+## Token 计数与 ITL（服务端用量）
+
+litellm 与 HTTP 直连两种方式都默认请求服务端用量（`stream_options.include_usage`），规则与 Ray 路线共用（`llmperf/token_accounting.py`）：
+
+- **输出 Token 数**以服务端用量为准（含推理内容），吞吐量用它；缺失时退回本地估算。individual 记录的 `output_token_source` 为 `server` 或 `local_estimate`。
+- **ITL** = `(E2E - TTFT) / (可见 Token 数 - 1)`，不大于 1 时为 0。可见 Token 数记在 `number_visible_tokens`：推理内容未下发时，取服务端输出数减推理 Token 数；服务端没给推理明细时改用本地估算。
+- **关闭**：网关不接受该字段时传 `--additional-sampling-params '{"stream_options": null}'`。litellm 方式下，发往官方 OpenAI 地址时 litellm 1.61.13 仍会自行补上该字段；网关地址请用 `OPENAI_API_BASE`（或 `--api-base` 走直连），此时不发送。
+- litellm 在服务端没给用量时会自己估一个末帧，本工具不采用它，只认原始分块里的用量。
+
 ## 与原 Ray 版（`token_benchmark_ray.py`）的差异
 
 - **并发引擎**：asyncio worker-pool 替代 Ray + threading，零重依赖。
-- **分词器**：`litellm.token_counter`（按 model 精确计）替代固定 Llama 分词器。
-- **ITL 公式**：`ITL = (e2e − ttft) / (output_tokens − 1)`，与 Ray 版流式客户端一致（VertexAI 除外）。两者的 token 计数口径仍不同，**数值不可直接对比**。
+- **分词器**：本地估算用 `litellm.token_counter`（按 model）替代固定 Llama 分词器。
+- **ITL 公式与计数规则**：与 Ray 版流式客户端一致（VertexAI 除外），但本地估算的分词器不同，走估算的数值**不可直接对比**。
 - **`--timeout` 语义**：整体测试时长上限，到点停止派发新请求，不 cancel 在途请求；已发出的请求等其自然完成后计入统计。单个请求透传给底层 HTTP 的超时是**当前剩余预算**（`--timeout` 减去已耗时），而非每个请求都重新拿满一个 `--timeout`——这样临近整体预算末尾发出的慢请求不会再独占一整个超时窗口。
 
 ## 健壮性行为（2026-07-15 硬化）
 
-- **空响应计为失败**：请求成功返回但模型未吐出任何 token 时，该请求记 `error_code = "empty_response"`、计入错误率，而不是当成功污染延迟分位数。
+- **空响应计为失败**：请求成功返回但没有任何可见文本时，记 `error_code = "empty_response"`、计入错误率、不进延迟分位数；有服务端用量时错误信息附服务端输出 Token 数。
 - **单请求错误隔离**：任何单个请求内部抛出的异常都会被就地转成一条带 `error_code`/`error_msg` 的失败记录，不会中断并发池里的其他请求。错误码取自异常的 `status_code`（保留合法的 `0`，仅在缺失时才记 `"unknown"`）。
 - **`--metadata` 校验与优先级**：格式必须是 `key=value`（逗号分隔多项）；某项缺 `=` 会直接报错退出（退出码 2）。用户 metadata 键若与内建汇总字段（`model` / `num_concurrent_requests` / `timestamp` / `litellm_version`）撞名，会被忽略并在 stderr 打印告警——内建字段永远优先。
 - **数值参数下限**：`--num-concurrent-requests` 与 `--max-num-completed-requests` 必须 ≥ 1，`--timeout` 必须 > 0；否则报错退出（退出码 2），不再静默跑出一份空报告。

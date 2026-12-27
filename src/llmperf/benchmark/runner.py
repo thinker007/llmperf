@@ -18,6 +18,12 @@ from litellm import acompletion, token_counter
 from llmperf import common_metrics as cm
 from llmperf.benchmark import http_client
 from llmperf.benchmark.prompts import sample_output_len, sample_prompt
+from llmperf.benchmark.record import build_record
+from llmperf.token_accounting import (
+    ServerUsage,
+    parse_openai_usage,
+    with_include_usage,
+)
 
 
 def _get(delta: Any, key: str) -> Optional[str]:
@@ -83,18 +89,21 @@ def _build_body(
         "max_tokens": sampled_max_tokens,
     }
     body.update(config.additional_sampling_params or {})
-    return body
+    return with_include_usage(body)
 
 
-def _failure_record(num_input_tokens: int, error_msg: str) -> Dict[str, Any]:
-    return {
-        cm.TTFT: 0.0,
-        cm.E2E_LAT: 0.0,
-        cm.NUM_INPUT_TOKENS: num_input_tokens,
-        cm.NUM_OUTPUT_TOKENS: 0,
-        cm.ERROR_CODE: "unknown",
-        cm.ERROR_MSG: error_msg,
-    }
+def _server_usage(response: Any) -> Optional[ServerUsage]:
+    """从 litellm 流的原始分块里取服务端用量，没有则 None。
+
+    只认 ``response.chunks``（litellm 1.61.13 会从下发的分块里删掉 usage，
+    并在末尾补一个重组帧——服务端没给时那是 litellm 自己的估算）。
+    """
+    usage = None
+    for chunk in getattr(response, "chunks", []):
+        raw = getattr(chunk, "usage", None)
+        if raw is not None:
+            usage = parse_openai_usage(raw.model_dump()) or usage
+    return usage
 
 
 async def _single_request(
@@ -116,7 +125,11 @@ async def _single_request(
         try:
             body = _build_body(config, prompt_text, sampled_max_tokens)
         except Exception as e:
-            return _failure_record(num_input_tokens, str(e))
+            return build_record(
+                num_input_tokens=num_input_tokens,
+                error_code="unknown",
+                error_msg=str(e),
+            )
         loop = asyncio.get_event_loop()
         fn = functools.partial(
             http_client.single_request_sync,
@@ -134,7 +147,9 @@ async def _single_request(
     error_code: Optional[str] = None
     error_msg = ""
     e2e = 0.0
-    num_output_tokens = 0
+    local_tokens = 0
+    usage = None
+    reasoning_delivered = False
 
     try:
         # body 组装放进 try：非 dict 的 additional_sampling_params 会让 update 抛
@@ -156,22 +171,26 @@ async def _single_request(
                 if ttft == 0:
                     ttft = time.monotonic() - start
                 generated_text += piece
+                if _get(delta, "reasoning_content"):
+                    reasoning_delivered = True
         e2e = time.monotonic() - start
-        num_output_tokens = token_counter(model=config.model, text=generated_text)
-        if generated_text == "":
-            error_code = "empty_response"
+        local_tokens = token_counter(model=config.model, text=generated_text)
+        usage = _server_usage(response)
     except Exception as e:  # 修正源码吞噬 bug：从 e 真实提取（spec §13）。
         error_msg = str(e)
         sc = getattr(e, "status_code", None)
         error_code = "unknown" if sc is None else str(sc)
-    return {
-        cm.TTFT: ttft,
-        cm.E2E_LAT: e2e,
-        cm.NUM_INPUT_TOKENS: num_input_tokens,
-        cm.NUM_OUTPUT_TOKENS: num_output_tokens,
-        cm.ERROR_CODE: error_code,
-        cm.ERROR_MSG: error_msg,
-    }
+    return build_record(
+        num_input_tokens=num_input_tokens,
+        ttft=ttft,
+        e2e=e2e,
+        generated_text=generated_text,
+        local_tokens=local_tokens,
+        usage=usage,
+        reasoning_delivered=reasoning_delivered,
+        error_code=error_code,
+        error_msg=error_msg,
+    )
 
 
 def _arrival_offsets(rate: float, count: int, horizon: float) -> List[float]:

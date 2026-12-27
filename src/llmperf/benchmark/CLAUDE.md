@@ -153,7 +153,8 @@ run_benchmark(config) -> (results: List[Dict], wall_clock_s: float)
 
 **与旧 Ray 路线的关键指标口径差异（已生效，非纸面设计）**：
 
-- **Inter-Token Latency**：旧版 `token_benchmark_ray.py` 用 `sum(time_to_next_token) / chunk数`（首项混入 TTFT，分母是 chunk 数而非 token 数，语义不纯净）；本模块用 `(E2E_LAT - TTFT) / (NUM_OUTPUT_TOKENS - 1)`（`NUM_OUTPUT_TOKENS <= 1` 时为 0）。**两条路线的 ITL 数值不可直接比较**，`docs/benchmark.md` 用 ⚠️ 标出。修改这个公式前先读设计规格 §7 决策 2。
+- **Inter-Token Latency**：`(E2E_LAT - TTFT) / (NUM_VISIBLE_TOKENS - 1)`（不大于 1 时为 0），与 Ray 路线共用 `llmperf.token_accounting.inter_token_latency`。走本地估算时两条路线分词器不同，数值不可直接比较。
+- **服务端用量（issue #8）**：两种后端默认带 `stream_options.include_usage`（`_build_body` 内 `with_include_usage`，`"stream_options": null` 关闭）。记录由 `record.py::build_record()` 统一装配，含 `number_visible_tokens` 与 `output_token_source`。litellm 路径只从 `response.chunks` 读用量：下发的分块被删掉了 `usage`，末尾重组帧在服务端没给时是 litellm 的估算。
 - **并发模型**：旧版"派发一批 N 个再一起等"（历史上因此产生过 #59 并发数塌陷 bug）；本模块钉死用 worker-pool，在途请求数稳定等于 N。
 
 **错误分类（2026-07-15 硬化后）**：单请求 `error_code` 取值口径——异常路径取 `str(e.status_code)`（含合法的 `"0"`，仅 `None` 时落 `"unknown"`，A4）；成功返回但零 token 的空流落 `"empty_response"`（A3，语义变更：此前计为成功）。这两类都会被 `summarize` 计入 `number_errors` / `error_code_frequency`。
@@ -204,6 +205,8 @@ python -m pytest tests/test_benchmark_prompts.py tests/test_benchmark_metrics.py
 - `docs/superpowers/plans/2026-06-28-litellm-benchmark-integration-plan.md`（实施计划，已全部完成）
 
 ## 变更记录 (Changelog)
+
+- 2026-12-28（issue #8）：两种后端采用服务端用量，ITL 改按可见 Token 数，`empty_response` 附服务端输出 Token 数；新增 `record.py`。
 
 - 2026-07-22（HTTP 直连模式）：新增 `--api-base`/`BenchmarkConfig.api_base`——绕开 litellm SDK，`http_client.py` 用 `requests` 直连 OpenAI 兼容 `/chat/completions` 流式端点、手工解析 SSE（含 H3 同款空 `choices` 守卫）。`requests`（同步）经专属 `ThreadPoolExecutor`（尺寸=`num_concurrent_requests`）桥接进 asyncio，不依赖/受限于全局默认 executor 的 32 容量上限。`runner.py` 抽出共享的 `_build_body` 供两条后端复用，`_single_request` 改为薄分发层，闭环/开环调度代码零改动（只多透传一个 `executor` 参数）。summary 新增 `backend`（始终写入）与 `api_base`（设置时写入）两键。不传 `--api-base` 时 litellm 路径行为与输出结构零变化。测试 57 → 74 个函数（pytest 87 例）。
 - 2026-07-20（开环请求速率模式）：新增 `--request-rate` / `BenchmarkConfig.request_rate`——泊松到达（`_arrival_offsets` 纯函数时刻表 + `_dispatch_at` 发射协程）+ `Semaphore` 在途上限 + 每请求 `scheduling_delay_s` + summary 条件追加 `scheduling_delay_s` 统计块与 `achieved_requests_per_s`。闭环（默认）行为与输出结构零变化。同轮收口上一迭代遗留的 M2 半成品（`sample_random_positive_int` 的 `mean<=0` 快速失败 + CLI 层 mean/stddev 校验）。测试 43 → 57 个函数（pytest 70 例）。

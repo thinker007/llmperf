@@ -15,7 +15,8 @@ from typing import Any, Dict, Optional
 import requests
 from litellm import token_counter
 
-from llmperf import common_metrics as cm
+from llmperf.benchmark.record import build_record
+from llmperf.token_accounting import parse_openai_usage
 
 
 def parse_sse_line(raw_line: bytes) -> Optional[Dict[str, Any]]:
@@ -43,6 +44,14 @@ def extract_delta_text(data: Dict[str, Any]) -> Optional[str]:
         return None
     delta = choices[0].get("delta") or {}
     return delta.get("reasoning_content") or delta.get("content")
+
+
+def has_reasoning_delta(data: Dict[str, Any]) -> bool:
+    """chunk 里是否下发了推理文本（决定可见 Token 数是否含推理）。"""
+    choices = data.get("choices")
+    if not choices:
+        return False
+    return bool((choices[0].get("delta") or {}).get("reasoning_content"))
 
 
 def _build_url(api_base: str) -> str:
@@ -85,7 +94,9 @@ def single_request_sync(
     error_code: Optional[str] = None
     error_msg = ""
     e2e = 0.0
-    num_output_tokens = 0
+    local_tokens = 0
+    usage = None
+    reasoning_delivered = False
     start = time.monotonic()
 
     try:
@@ -104,26 +115,30 @@ def single_request_sync(
                 data = parse_sse_line(raw_line)
                 if data is None:
                     continue
+                # usage 末帧的 choices 为空，须在取文本之前读。
+                usage = parse_openai_usage(data.get("usage")) or usage
+                reasoning_delivered = reasoning_delivered or has_reasoning_delta(data)
                 piece = extract_delta_text(data)
                 if piece:
                     if ttft == 0:
                         ttft = time.monotonic() - start
                     generated_text += piece
         e2e = time.monotonic() - start
-        num_output_tokens = token_counter(model=model, text=generated_text)
-        if generated_text == "":
-            error_code = "empty_response"
+        local_tokens = token_counter(model=model, text=generated_text)
     except Exception as e:
         error_msg = error_msg or str(e)
         if error_code is None:
             sc = getattr(e, "status_code", None)
             error_code = "unknown" if sc is None else str(sc)
 
-    return {
-        cm.TTFT: ttft,
-        cm.E2E_LAT: e2e,
-        cm.NUM_INPUT_TOKENS: num_input_tokens,
-        cm.NUM_OUTPUT_TOKENS: num_output_tokens,
-        cm.ERROR_CODE: error_code,
-        cm.ERROR_MSG: error_msg,
-    }
+    return build_record(
+        num_input_tokens=num_input_tokens,
+        ttft=ttft,
+        e2e=e2e,
+        generated_text=generated_text,
+        local_tokens=local_tokens,
+        usage=usage,
+        reasoning_delivered=reasoning_delivered,
+        error_code=error_code,
+        error_msg=error_msg,
+    )

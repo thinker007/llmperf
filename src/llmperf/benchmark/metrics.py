@@ -1,12 +1,14 @@
 """聚合换算：单请求派生指标 + 跨请求分位数/吞吐/错误率。纯函数，无网络。
 
-ITL 口径与原 Ray 版不同：(e2e-ttft)/(out-1)，见 spec §7 决策 2。
+ITL 与 Ray 路线共用 llmperf.token_accounting.inter_token_latency：
+(e2e-ttft)/(可见 Token 数-1)。
 """
 
 import statistics
 from typing import Any, Dict, List, Optional
 
 from llmperf import common_metrics as cm
+from llmperf.token_accounting import inter_token_latency
 
 _QUANTILE_KEYS = [
     cm.INTER_TOKEN_LAT,
@@ -53,10 +55,9 @@ def derive_request_metrics(raw: Dict[str, Any]) -> Dict[str, Any]:
     n_in = raw[cm.NUM_INPUT_TOKENS]
     n_out = raw[cm.NUM_OUTPUT_TOKENS]
 
-    if n_out > 1:
-        out[cm.INTER_TOKEN_LAT] = (e2e - ttft) / (n_out - 1)
-    else:
-        out[cm.INTER_TOKEN_LAT] = 0
+    # 隐藏推理时可见 Token 数小于输出数；记录里没有该键时两者视为相等。
+    visible = raw.get(cm.NUM_VISIBLE_TOKENS, n_out)
+    out[cm.INTER_TOKEN_LAT] = inter_token_latency(e2e, ttft, visible)
 
     out[cm.REQ_OUTPUT_THROUGHPUT] = (n_out / e2e) if e2e > 0 else 0
     out[cm.NUM_TOTAL_TOKENS] = n_in + n_out
