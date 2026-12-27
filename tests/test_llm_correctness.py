@@ -97,3 +97,45 @@ def test_cli_help_documents_openai_and_anthropic():
     help_text = lc.args.format_help()
     assert "'openai'" in help_text and "'anthropic'" in help_text
     assert "ANTHROPIC_API_KEY" in help_text
+
+
+class _RecordingLauncher:
+    """记录发出的 RequestConfig，并让每条请求立即"完成"。"""
+
+    sent = []
+
+    def __init__(self, _clients):
+        self._pending = []
+
+    def launch_requests(self, cfg):
+        self.sent.append(cfg)
+        metrics = {lc.common_metrics.ERROR_CODE: None}
+        self._pending.append((metrics, str(cfg.metadata["rnd_number"]), cfg))
+
+    def get_next_ready(self, _block=False):
+        ready, self._pending = self._pending, []
+        return ready
+
+
+def _sent_sampling_params(monkeypatch, additional_sampling_params=None):
+    monkeypatch.setattr(
+        lc, "construct_clients", lambda llm_api, num_clients: [object()]
+    )
+    monkeypatch.setattr(_RecordingLauncher, "sent", [])
+    monkeypatch.setattr(lc, "RequestsLauncher", _RecordingLauncher)
+    lc.llm_correctness(
+        model="fake-model",
+        additional_sampling_params=additional_sampling_params,
+        max_num_completed_requests=1,
+    )
+    return _RecordingLauncher.sent[0].sampling_params
+
+
+def test_default_request_does_not_send_temperature(monkeypatch):
+    # 只接受默认温度的模型收到 temperature: 0.0 会返回 400。
+    assert "temperature" not in _sent_sampling_params(monkeypatch)
+
+
+def test_additional_sampling_params_temperature_is_sent(monkeypatch):
+    params = _sent_sampling_params(monkeypatch, {"temperature": 0.0})
+    assert params["temperature"] == 0.0
