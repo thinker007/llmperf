@@ -25,11 +25,11 @@ def llm_request(self, request_config: RequestConfig) -> Tuple[Dict[str, Any], st
 | `anthropic_messages_client.py` | Anthropic 原生 `/v1/messages` | SSE 流式，纯函数分帧 | 由"借道 LiteLLM"改为原生客户端以获得更纯净延迟测量；有单测 |
 | `litellm_client.py` | LiteLLM 支持的 100+ 家（万能兜底） | `litellm.completion` 流式 | — |
 | `sagemaker_client.py` | AWS SageMaker Endpoint | `invoke_endpoint_with_response_stream` + `LineIterator` | 需 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`/`AWS_REGION_NAME` |
-| `vertexai_client.py` | GCP VertexAI Endpoint | 非流式 `:predict`，TTFT 记 -1、ITL 由均值回填 | 需 `GCLOUD_PROJECT_ID`/`GCLOUD_REGION`/`VERTEXAI_ENDPOINT_ID`/`GCLOUD_ACCESS_TOKEN` |
+| `vertexai_client.py` | GCP VertexAI Endpoint | 非流式 `:predict`，TTFT 记 -1、ITL 取总耗时对输出 token 的均值 | 需 `GCLOUD_PROJECT_ID`/`GCLOUD_REGION`/`VERTEXAI_ENDPOINT_ID`/`GCLOUD_ACCESS_TOKEN` |
 
 ## 已知口径差异与遗留问题（改动前必读）
 
-- **指标装配统一走 `metrics_assembly.assemble_metrics()`**：客户端只负责采集原始量（逐 token 间隔列表、TTFT、总耗时、token 数、错误信息），不要手写 metrics 字典。`INTER_TOKEN_LAT` 一律存标量和值，由 `token_benchmark_ray.py::finalize_request_metrics()` 再除以输出 token 数。
+- **指标装配统一走 `metrics_assembly.assemble_metrics()`**：客户端只负责采集原始量（逐 token 间隔列表、TTFT、总耗时、token 数、错误信息），不要手写 metrics 字典。客户端回传的 `INTER_TOKEN_LAT` 只是占位值（间隔之和，标量），最终值由 `token_benchmark_ray.py::finalize_request_metrics()` 计算：流式客户端为 `(E2E - TTFT) / (可见 Token 数 - 1)`（可见 Token 数不大于 1 时为 0）；VertexAI（TTFT < 0）仍为和值除以输出 token 数。
 - **仍存在的小问题**：`litellm_client.py` 失败时 `error_msg` 恒为空、`error_code` 恒为 -1；`sagemaker_client.py` 若在读流中途失败，`ttft` 会是绝对时钟值。
 - 5 个客户端的返回类型注解仍写作 `-> Dict[str, Any]`，与契约 `-> Tuple[...]` 不符（运行期返回值正确，仅注解误导）。
 
