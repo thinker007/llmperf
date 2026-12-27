@@ -1,10 +1,32 @@
 import time
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 import ray
 
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import assemble_metrics
+from llmperf.token_accounting import (
+    ServerUsage,
+    parse_openai_usage,
+    with_include_usage,
+)
+
+
+def server_usage_from_chunks(chunks: List[Any]) -> Optional[ServerUsage]:
+    """Server usage among the chunks a LiteLLM stream kept, or None.
+
+    Read the stream wrapper's ``chunks``, not the usage chunk it emits at the
+    end: that one holds LiteLLM's own token estimate when the provider reported
+    nothing. The first chunk is skipped because a usage there is only an opening
+    count (Anthropic's ``message_start``).
+    """
+    for chunk in reversed(chunks[1:]):
+        usage = getattr(chunk, "usage", None)
+        if usage is not None:
+            return parse_openai_usage(
+                usage if isinstance(usage, dict) else usage.model_dump()
+            )
+    return None
 
 
 @ray.remote
@@ -43,6 +65,9 @@ class LiteLLMClient(LLMClient):
         }
         sampling_params = request_config.sampling_params
         body.update(sampling_params or {})
+        # Only OpenAI-compatible endpoints need to be asked for usage.
+        if model.startswith("openai/"):
+            with_include_usage(body)
 
         time_to_next_token = []
         tokens_received = 0
@@ -50,6 +75,8 @@ class LiteLLMClient(LLMClient):
         generated_text = ""
         error_msg = ""
         total_request_time = 0
+        response = None
+        reasoning_delivered = False
 
         error_code = None
 
@@ -73,6 +100,7 @@ class LiteLLMClient(LLMClient):
                                 time.monotonic() - most_recent_received_token_time
                             )
                         if delta.get("reasoning_content", None):
+                            reasoning_delivered = True
                             generated_text += delta["reasoning_content"]
                         else:
                             generated_text += delta["content"]
@@ -100,6 +128,8 @@ class LiteLLMClient(LLMClient):
             error_code=error_code,
             error_msg=error_msg,
             generated_text=generated_text,
+            usage=server_usage_from_chunks(getattr(response, "chunks", [])),
+            reasoning_delivered=reasoning_delivered,
         )
 
         return metrics, generated_text, request_config

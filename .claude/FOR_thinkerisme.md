@@ -226,3 +226,12 @@ happy-path 代码最爱做的假设是"流式返回的每个 delta 都是我预�
 - **重构的安全绳**：动手前先用假网络、假时钟驱动 5 个客户端，把旧代码的完整输出存成快照，改完再 `diff`。差异应当只出现在你打算改的地方。"测试通过"只说明你断言过的东西没坏，快照对比能发现你没想到要断言的东西。
 - **测 Ray Actor 的小技巧**：`SomeClient.__ray_metadata__.modified_class` 能拿到 `@ray.remote` 包装背后的类，直接在进程内调用，不用启动 Ray。"Actor 不好测"往往只是没找到这扇侧门。
 - **边界**：sagemaker/vertexai 只用假后端验证过，拿到真实端点后仍应跑一次端到端。
+
+## 十三、账单上的数字是谁填的（issue #9）
+
+让 Anthropic 和 LiteLLM 客户端读服务端用量，看着只是"多读一个字段"，实际有两处坑，像餐厅账单上混进了服务员的心算。
+
+- **litellm 会替服务端填数**：服务端没给用量时，它在流末尾照样发一个 `usage`，数字是它自己估的。直接读，估算值就被贴上 `server` 标签。原样的服务端数字在流对象的 `response.chunks` 里，读那里。
+- **Anthropic 分两次报账**：`message_start` 里的 `output_tokens` 只是开场占位（常是 1），`message_delta` 里的累计值才是结果。流中途被截断时只剩占位值，必须退回本地估算。
+- **经验**：假对象只会按你的想象回答。这两个坑都是用真实的 litellm 加假 HTTP 传输（`httpx.MockTransport`）跑出来的，不联网，但库的行为是真的。
+- **隐患**：`response.chunks` 是 litellm 的内部属性，升级 litellm 时靠这几个测试兜底。
