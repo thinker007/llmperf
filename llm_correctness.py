@@ -62,8 +62,8 @@ def llm_correctness(
     num_mismatched_requests = 0
     num_completed_requests = 0
 
-    sampling_params = {"temperature": 0.0}
-    sampling_params.update(additional_sampling_params)
+    # No default temperature: some models reject anything but their own default.
+    sampling_params = dict(additional_sampling_params)
     completed_requests = []
     iter = 0
     pbar = tqdm(total=max_num_completed_requests)
