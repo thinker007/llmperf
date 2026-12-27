@@ -96,7 +96,8 @@ class VertexAIClient(LLMClient):
 
         except Exception as e:
             error_msg = str(e)
-            error_code = response_code
+            # -1：没拿到响应。留 None 会被 assemble_metrics 判成 empty_response。
+            error_code = -1 if response_code is None else response_code
             print(f"Warning Or Error: {e}")
             print(response_code)
 

@@ -31,6 +31,10 @@ python -m pytest tests/ -v
 
 > ⚠️ **warmup CLI 接线当前处于未提交的回退状态**：`test_benchmark_runner.py` 里的 warmup 相测试（库层 `BenchmarkConfig.num_warmup_requests`）仍在且全绿，但 `test_benchmark_cli.py` 中原有的 `--num-warmup-requests` CLI 级用例已被工作区撤销——即 warmup 功能目前只能通过直接构造 `BenchmarkConfig` 使用，不接 CLI。详见根 `docs/code-summary.md` 文首提示。
 
+## `empty_response` 行为（issue #3）
+
+没有错误码且没有可见文本的响应记为 `empty_response` 错误：计入错误率，不进延迟分位数（与 benchmark 一致）。已有错误码的失败请求不被覆盖；失败但拿不到错误码时（请求没拿到响应、流内错误为 `"code": null`）记 `-1`。由 `test_ray_client_metrics.py` 覆盖。
+
 ## 异步测试约定
 
 仓库**未安装** `pytest-asyncio`，也未配置 `asyncio_mode`。异步代码（`benchmark/runner.py`）的测试一律用 `asyncio.run(...)` 在普通同步 `def test_...()` 内驱动（零新增依赖）。见 `test_benchmark_runner.py` 顶部的 `_make_acompletion` / `_chunk` 假流构造器。

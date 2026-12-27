@@ -80,8 +80,11 @@ def _fake_post(monkeypatch, module, response):
     monkeypatch.setattr(module, "requests", fake)
 
 
-def run_client(name, fail, monkeypatch, texts=("one ", "two")):
-    """Drive one client's ``llm_request`` and return ``(metrics, text)``."""
+def run_client(name, fail, monkeypatch, texts=("one ", "two"), post=None):
+    """Drive one client's ``llm_request`` and return ``(metrics, text)``.
+
+    ``post`` replaces ``requests.post`` for clients that use ``requests``.
+    """
     status = 500 if fail else 200
     if name == "openai":
         module, cls = openai_chat_completions_client, "OpenAIChatCompletionsClient"
@@ -147,6 +150,8 @@ def run_client(name, fail, monkeypatch, texts=("one ", "two")):
         payload = {"predictions": ["Input: p\nOutput:\n" + "".join(texts)]}
         _fake_post(monkeypatch, module, _Response(status, payload=payload))
 
+    if post is not None:
+        monkeypatch.setattr(module, "requests", types.SimpleNamespace(post=post))
     _fake_clock(monkeypatch, module)
     actor_class = getattr(module, cls).__ray_metadata__.modified_class
     client = actor_class.__new__(actor_class)  # skip tokenizer download
@@ -208,6 +213,29 @@ def test_response_without_visible_text_is_empty_response(name, monkeypatch):
 def test_failed_request_keeps_its_error_code(name, monkeypatch):
     metrics, _ = run_client(name, True, monkeypatch)
     assert metrics[cm.ERROR_CODE] != "empty_response"
+
+
+def test_vertexai_request_that_never_got_a_response_is_not_empty_response(
+    monkeypatch,
+):
+    def post(*args, **kwargs):
+        raise ConnectionError("connection refused")
+
+    metrics, _ = run_client("vertexai", True, monkeypatch, post=post)
+
+    assert metrics[cm.ERROR_CODE] == -1
+    assert metrics[cm.ERROR_MSG] == "connection refused"
+
+
+def test_openai_stream_error_with_null_code_is_not_empty_response(monkeypatch):
+    lines = _sse({"error": {"message": "overloaded", "code": None}})
+
+    metrics, _ = run_client(
+        "openai", True, monkeypatch, post=lambda *a, **k: _Response(200, lines)
+    )
+
+    assert metrics[cm.ERROR_CODE] == -1
+    assert metrics[cm.ERROR_MSG] == "overloaded"
 
 
 def test_empty_response_counts_as_error_and_skips_latency_stats(monkeypatch):
