@@ -53,14 +53,35 @@ python -m llmperf.benchmark \
 
 - `--api-base`：目标端点的 base URL，本模块会拼上 `/chat/completions`。不传 = 现状不变，继续走 litellm。
 - `--api-key-env`：从该环境变量读 Bearer token（默认 `OPENAI_API_KEY`）。变量未设置时**不会报错退出**——只在 stderr 打一条告警后继续、不带 `Authorization` 头，因为本模式的典型场景（本地自建/内网端点）常常压根没有鉴权，比 Ray 路线的 openai 客户端更宽松。
-- **协议假设**：仅支持标准 OpenAI 兼容流式 `/chat/completions`（vLLM/TGI/LM Studio/绝大多数网关的默认行为）。非 OpenAI 形状的协议（如原生 Anthropic SSE）不在本模式范围内，请走 Ray 路线的 `--llm-api anthropic`。
+- **协议假设**：仅支持标准 OpenAI 兼容流式 `/chat/completions`（vLLM/TGI/LM Studio/绝大多数网关的默认行为）。原生 Anthropic `/v1/messages` 用下一节的 `--llm-api anthropic`。
 - **并发实现**：`requests` 是同步库，本模式通过一个**专属线程池**（大小 = `--num-concurrent-requests`）桥接进 asyncio 调度，不占用/受限于 asyncio 全局默认 executor（容量固定 `min(32, cpu+4)`）。因此并发数越大，实际会开等量的操作系统线程，请按需设置。
 - summary 新增 `backend` 键（`"http"` 或 `"litellm"`，始终写入）；设置了 `--api-base` 时额外写入 `api_base` 键回显。
 - 闭环、开环（`--request-rate`）两种调度模式都可以叠加 `--api-base` 使用，管线其余部分（指标聚合、CLI 参数、落盘）零改动。
 
+## 直连原生 `/v1/messages`（`--llm-api anthropic`）
+
+显式指定才直连，不传时行为与上文一致（litellm，或 `--api-base` 直连 OpenAI 兼容端点）。
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-xxx
+python -m llmperf.benchmark \
+  --model claude-sonnet-5-6 \
+  --llm-api anthropic \
+  --num-concurrent-requests 10 \
+  --max-num-completed-requests 100
+```
+
+- **地址**：`--api-base` → `ANTHROPIC_API_BASE` → `https://api.anthropic.com`。末尾的 `/v1` 会去掉，再拼 `/v1/messages`。
+- **密钥**：默认读 `ANTHROPIC_API_KEY`（发送为 `x-api-key`），`--api-key-env` 可覆盖；未设置时只告警、不带该头。与 Ray 路线不同，**不**回退到 `OPENAI_*`。`ANTHROPIC_VERSION` 可覆盖默认的 `2023-06-01`。
+- **请求体**：只有 user 消息；`max_tokens` 为按输出分布采样的值；`--additional-sampling-params` 照常合并。
+- **计数**：用量只取 `message_delta`（累计值），`message_start` 的开场计数不采用；`thinking_delta` 下发了文本即计入 TTFT 和可见 Token 数。
+- **错误**：非 200 记状态码和响应体；流内 `error` 事件记错误类型（如 `overloaded_error`）和消息。
+- **结果**：summary 的 `llm_api` 记实际使用的协议：`anthropic`、`openai`（`--api-base` 直连）或 `litellm`（走 SDK，协议由 litellm 按 model 决定）；`backend` 为 `http`，`api_base` 回显实际地址。
+- 闭环、开环、warmup 均可用；协议解析与 Ray 路线共用 `llmperf/anthropic_protocol.py`，不引入 Ray。
+
 ## Token 计数与 ITL（服务端用量）
 
-litellm 与 HTTP 直连两种方式都默认请求服务端用量（`stream_options.include_usage`），规则与 Ray 路线共用（`llmperf/token_accounting.py`）：
+litellm 与 OpenAI 兼容直连都默认请求服务端用量（`stream_options.include_usage`；`/v1/messages` 直连自带用量、不发该字段），规则与 Ray 路线共用（`llmperf/token_accounting.py`）：
 
 - **输出 Token 数**以服务端用量为准（含推理内容），吞吐量用它；缺失时退回本地估算。individual 记录的 `output_token_source` 为 `server` 或 `local_estimate`。
 - **ITL** = `(E2E - TTFT) / (可见 Token 数 - 1)`，不大于 1 时为 0。可见 Token 数记在 `number_visible_tokens`：推理内容未下发时，取服务端输出数减推理 Token 数；服务端没给推理明细时改用本地估算。

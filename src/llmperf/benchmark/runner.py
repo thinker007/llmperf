@@ -7,6 +7,7 @@
 
 import asyncio
 import functools
+import os
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from litellm import acompletion, token_counter
 
+from llmperf import anthropic_protocol
 from llmperf import common_metrics as cm
 from llmperf.benchmark import http_client
 from llmperf.benchmark.prompts import sample_output_len, sample_prompt
@@ -59,16 +61,32 @@ class BenchmarkConfig:
     # HTTP 直连模式（spec 2026-07-22）：None=走 litellm（默认）；设置后绕开
     # litellm SDK，直连该 base URL 的 OpenAI 兼容 /chat/completions 端点。
     api_base: Optional[str] = None
-    api_key_env: str = "OPENAI_API_KEY"
+    api_key_env: Optional[str] = None
+    # None=现状（litellm，或 api_base 直连 OpenAI 兼容端点）；"anthropic"=直连
+    # /v1/messages，此时 api_base 缺省由 __post_init__ 补齐。
+    llm_api: Optional[str] = None
     # Warmup（spec 2026-07-25）：>0 时，正式测量前先发这么多条请求并丢弃其指标，
     # 把被测端打到稳态（模型换入/缓存预热/连接首建），避免冷启动污染分位数。
     num_warmup_requests: int = 0
+
+    def __post_init__(self) -> None:
+        if self.llm_api == "anthropic":
+            self.api_base = anthropic_protocol.resolve_api_base(
+                self.api_base, os.environ
+            )
+            self.api_key_env = self.api_key_env or anthropic_protocol.API_KEY_ENV
+        elif self.llm_api is None:
+            self.api_key_env = self.api_key_env or "OPENAI_API_KEY"
+        else:
+            raise ValueError("unsupported llm_api: %r" % self.llm_api)
 
 
 def _build_body(
     config: BenchmarkConfig, prompt_text: str, sampled_max_tokens: int
 ) -> Dict[str, Any]:
-    """两条后端（litellm / HTTP 直连）共用的请求体构造。
+    """各后端（litellm / HTTP 直连）共用的请求体构造。
+
+    Messages API 不接受 system 角色消息，也没有 stream_options。
 
     不含 timeout —— litellm 路径把它作为 acompletion 关键字参数附加，
     HTTP 路径把它传给 requests.post(timeout=...)，两者都不写进 JSON body。
@@ -77,10 +95,10 @@ def _build_body(
     调用方须在自己的 try 块内调用本函数，让异常被统一转成失败记录而不
     外逃（A2 契约，评审 finding #1）。
     """
-    messages = [
-        {"role": "system", "content": ""},
-        {"role": "user", "content": prompt_text},
-    ]
+    anthropic = config.llm_api == "anthropic"
+    messages = [{"role": "user", "content": prompt_text}]
+    if not anthropic:
+        messages.insert(0, {"role": "system", "content": ""})
     body: Dict[str, Any] = {
         "model": config.model,
         "messages": messages,
@@ -88,7 +106,7 @@ def _build_body(
         "max_tokens": sampled_max_tokens,
     }
     body.update(config.additional_sampling_params or {})
-    return with_include_usage(body)
+    return body if anthropic else with_include_usage(body)
 
 
 async def _single_request(
@@ -124,6 +142,7 @@ async def _single_request(
             num_input_tokens,
             timeout,
             body,
+            **({"llm_api": config.llm_api} if config.llm_api else {}),
         )
         return await loop.run_in_executor(executor, fn)
 

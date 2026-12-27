@@ -18,10 +18,11 @@ CI（`.github/workflows/ci.yml`）在 push 和 PR 时于 Python 3.8 / 3.9 / 3.10
 
 | 文件 | 覆盖对象 | 函数数 | 要点 |
 |---|---|---|---|
-| `test_anthropic_messages_client.py` | `ray_clients/anthropic_messages_client.py` 的纯函数 `parse_data_line` / `extract_delta_text` | 10 | SSE 分帧：`startswith` 守卫、`event:`/心跳行返回 None、`thinking_delta` 拼接 |
+| `test_anthropic_messages_client.py` | `anthropic_protocol.py` 的纯函数 `parse_data_line` / `extract_delta_text` | 10 | SSE 分帧：`startswith` 守卫、`event:`/心跳行返回 None、`thinking_delta` 拼接 |
 | `test_benchmark_prompts.py` | `benchmark/prompts.py` 采样逻辑 | 5 | `sample_random_positive_int` 恒正、`sample_prompt` 口径自洽、mean 远小于基底前缀时不死循环、**mean&lt;=0 快速失败（M2，参数化）** |
 | `test_benchmark_metrics.py` | `benchmark/metrics.py` 聚合 | 16 | 分位数、`_safe_div`/`_safe_stdev` 边界、全失败、`wall_clock=0`、错误码 JSON 安全、**开环 `scheduling_delay_s`/`achieved_requests_per_s` 条件扩展** |
 | `test_benchmark_runner.py` | `benchmark/runner.py` worker-pool、开环调度、HTTP 直连分发、warmup 相 | 37 | TTFT、reasoning_content 拼接、错误码从异常真实提取、`status_code==0` 不吞、`empty_response`、非 dict 采样参数不逃逸、在途峰值 == N（防批处理塌陷）、剩余预算超时、**H3 usage-only 末帧空 choices 不误判失败**、**开环泊松调度 R1-R7**、**HTTP 直连分发/端到端/专属线程池尺寸**、**warmup 相请求计数/丢弃/计时分离（`BenchmarkConfig.num_warmup_requests`，库层可用但当前无 CLI 入口，见下方 ⚠️）** |
+| `test_benchmark_anthropic.py` | `benchmark --llm-api anthropic`（CLI 驱动，假网络） | 8 | 闭环/开环打到 `/v1/messages`、地址与密钥缺省顺序、服务端用量、空响应、流内与 HTTP 错误、不引入 Ray |
 | `test_benchmark_cli.py` | `benchmark/__main__.py` | 12 | `parse_metadata`（缺 `=` 友好报错）、`clean_filename`、数值参数非正值退出码 2（参数化 ×9）、内建汇总键优先于 `--metadata`、`--request-rate`/`--api-base` 接线与回显 |
 | `test_benchmark_http_client.py` | `benchmark/http_client.py`（HTTP 直连模式） | 10 | SSE 分帧、delta 提取（空 `choices` 安全返回 None）、`single_request_sync` 全路径（happy path/非 200/网络异常/空流/缺失鉴权环境变量） |
 | `test_utils.py` | `src/llmperf/utils.py` | 4 | **H2 tokenizer 不在 import 期加载**（默认参数为 None）、注入 tokenizer 时口径自洽、**M2 死循环快速失败（参数化 + stddev=0 钳制）** |

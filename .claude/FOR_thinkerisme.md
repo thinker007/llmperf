@@ -243,3 +243,11 @@ happy-path 代码最爱做的假设是"流式返回的每个 delta 都是我预�
 - **同一个坑，两条路线都踩**：litellm 脑补账单、首块占位用量（见上一节），所以读法收进了 `token_accounting.py`。
 - **ITL 的分母**：吞吐用全部输出 token，逐字延迟只能用真正下发的可见 token。把藏起来的思考也算进分母，ITL 会漂亮得不真实。
 - **关不掉的边角**：发往官方 OpenAI 地址时 litellm 会自己补上 `stream_options`；会拒绝这个字段的通常是自建网关，走 `OPENAI_API_BASE` 时就不会补。
+
+## 十五、同一本"方言词典"，两家店合用（issue #10）
+
+`benchmark` 要直连 `/v1/messages`，而会说这门方言的代码住在 Ray 客户端文件里。那个文件第一行就 `import ray`：想借本词典，得先把整栋楼搬过来。办法是把解析搬到 `llmperf/anthropic_protocol.py`，两条路线都从那儿拿。
+
+- **一个模块能不能复用，看它的 import，不看它的函数。** 函数再纯，和重依赖同住一个文件也借不走。"不引入 Ray"是用子进程查 `sys.modules` 来守的，当前进程里别的测试早就 import 过 Ray 了，查了也白查。
+- **发请求、计时、兜异常只写一份。** 两种协议只差 URL、请求头、分帧、事件读取四处，收进一张小表 `_PROTOCOLS`，再加协议就是加一行。
+- **方言里的坑**：`message_start` 里就有 `output_tokens`，但那只是开场占位，最终值在 `message_delta`（累计值）。Messages API 也不收 `system` 角色消息，不能照搬 OpenAI 的请求体。

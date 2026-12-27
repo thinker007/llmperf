@@ -74,6 +74,7 @@ latency measurements reflect the endpoint itself. It also handles reasoning
 models (`thinking_delta` blocks count toward TTFT). Point `ANTHROPIC_API_BASE`
 at any `/v1/messages`-compatible endpoint (default `https://api.anthropic.com`).
 To benchmark via LiteLLM instead, use `--llm-api litellm --model anthropic/<model>`.
+`python -m llmperf.benchmark --llm-api anthropic` streams against the same endpoint without Ray (see [docs/benchmark.md](docs/benchmark.md)).
 
 `--llm-api` takes `openai` (`/v1/chat/completions`) or `anthropic` (native
 `/v1/messages`); an explicit value always wins. When it is omitted, the protocol

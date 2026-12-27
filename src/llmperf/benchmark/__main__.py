@@ -80,7 +80,10 @@ def _build_parser() -> argparse.ArgumentParser:
     # HTTP 直连模式（spec 2026-07-22）：设置后绕开 litellm SDK，直连该 base URL
     # 的 OpenAI 兼容 /chat/completions 端点。不传 = 现状不变（走 litellm）。
     p.add_argument("--api-base", type=str, default=None)
-    p.add_argument("--api-key-env", type=str, default="OPENAI_API_KEY")
+    p.add_argument("--api-key-env", type=str, default=None)
+    # 显式指定才直连 /v1/messages；--api-base 缺省读 ANTHROPIC_API_BASE，再缺省
+    # 官方地址；密钥缺省读 ANTHROPIC_API_KEY。
+    p.add_argument("--llm-api", choices=["anthropic"], default=None)
     return p
 
 
@@ -119,6 +122,7 @@ def main(argv: Optional[List[str]] = None) -> None:
         request_rate=args.request_rate,
         api_base=args.api_base,
         api_key_env=args.api_key_env,
+        llm_api=args.llm_api,
     )
 
     results, wall_clock_s = asyncio.run(run_benchmark(config))
@@ -127,9 +131,12 @@ def main(argv: Optional[List[str]] = None) -> None:
     summary["num_concurrent_requests"] = args.num_concurrent_requests
     if args.request_rate is not None:
         summary["request_rate"] = args.request_rate
-    summary["backend"] = "http" if args.api_base is not None else "litellm"
-    if args.api_base is not None:
-        summary["api_base"] = args.api_base
+    direct = config.api_base is not None
+    summary["backend"] = "http" if direct else "litellm"
+    # 实际使用的协议；走 SDK 时由 litellm 按 model 决定，记 "litellm"。
+    summary["llm_api"] = config.llm_api or ("openai" if direct else "litellm")
+    if direct:
+        summary["api_base"] = config.api_base
     summary["timestamp"] = int(time.time())
     summary["litellm_version"] = getattr(litellm, "__version__", "unknown")
     for k, v in args.metadata.items():

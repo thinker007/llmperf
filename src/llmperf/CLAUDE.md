@@ -65,6 +65,10 @@ def construct_clients(llm_api, num_clients):
 
 **坑点（对应 git log 中的 #59 修复）**：`launch_requests` 的"仅在有空闲 Actor 时提交"设计，与压测循环里"先 launch 再 get_next_ready，不 block"的组合方式，如果调用节奏不对，容易出现"并发数塌陷"——即所有 Actor 都在处理慢请求时，无法提交新任务，直到有一个恰好完成。`token_benchmark_ray.py` 目前通过多线程（每个线程一个独立的 `RequestsLauncher` + 单 Actor）来规避这个问题（见下）。`src/llmperf/benchmark/` 的设计文档中专门用 worker-pool 模型再次分析并修正了这类"批处理语义"缺陷。
 
+### `anthropic_protocol.py`（两条路线共用，不得引入 Ray）
+- Messages API 的协议解析：`parse_data_line()`、`extract_delta_text()`、`is_thinking_delta()`、`extract_usage()`（只认 `message_delta`）、`extract_error()`、`request_headers()`。
+- 端点：`resolve_api_base()`（显式值 → `ANTHROPIC_API_BASE` → 官方，benchmark 用）、`resolve_endpoint()`（Ray 路线用，另有 `OPENAI_*` 回退）。
+
 ### `token_accounting.py`（两条路线共用，不得引入 Ray）
 - `ServerUsage` / `parse_openai_usage()` / `parse_anthropic_usage()`：读取服务端用量（后者只用于 `message_delta`）；`with_include_usage()`：给请求体加 `stream_options.include_usage`（`"stream_options": null` 去掉该字段）。
 - `server_visible_tokens()`：推理内容已下发则可见数 = 输出数；未下发则减去推理数；没有推理明细（或明细大于输出数）返回 `None`，即 ITL 改用本地估算。
