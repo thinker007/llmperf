@@ -104,7 +104,7 @@ class FooClient(LLMClient):
 
 ### 写客户端的三条范式（照抄 `anthropic_messages_client.py`）
 
-1. **把协议解析抽成纯函数**。SSE 分帧这类易错逻辑抽成不依赖 Ray/网络的纯函数（如 `parse_data_line` / `extract_delta_text`），这样能直接用 pytest 断言，不用起 Ray。**这是全仓贯穿的可测性设计。**
+1. **把协议解析抽成纯函数**。SSE 分帧这类易错逻辑抽成不依赖 Ray/网络的纯函数（如 `llmperf/anthropic_protocol.py` 的 `parse_data_line` / `extract_delta_text`，两条路线共用），这样能直接用 pytest 断言，不用起 Ray。**这是全仓贯穿的可测性设计。**
 2. **异常绝不逃逸**。单请求任何环节出错就地转成失败记录（写 `ERROR_CODE`/`ERROR_MSG`），一条坏请求不能拖垮整个池。
 3. **防御式边界**。空 `choices`、除零、空流都要有守卫——参考 `runner.py` 里的 `if not tok.choices: continue`。
 

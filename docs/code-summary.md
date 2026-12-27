@@ -63,7 +63,7 @@ llmperf 是一把量化 LLM API **性能**（TTFT 首字延迟、ITL 逐字延�
 5 个 `@ray.remote` Actor，逐一实现 `llm_request` 三元组。以原生 Anthropic 客户端为范例说明共性：
 
 ### `anthropic_messages_client.py`（原生 `/v1/messages`，非借道 litellm）
-- **纯函数抽离**：`parse_data_line`（从 SSE `data:` 行取 JSON，跳过 `event:`/`: ping`/空行）和 `extract_delta_text`（只认 `content_block_delta`，同时处理 `text_delta` 与推理模型的 `thinking_delta`，让首个 thinking token 计入 TTFT）。这两个函数不依赖 Ray/网络，可直接用 pytest 断言——**这是本仓库反复出现的可测性策略**。
+- **纯函数抽离**（位于 `llmperf/anthropic_protocol.py`，不依赖 Ray，`benchmark --llm-api anthropic` 共用）：`parse_data_line`（从 SSE `data:` 行取 JSON，跳过 `event:`/`: ping`/空行）和 `extract_delta_text`（只认 `content_block_delta`，同时处理 `text_delta` 与推理模型的 `thinking_delta`，让首个 thinking token 计入 TTFT）。这两个函数不依赖 Ray/网络，可直接用 pytest 断言——**这是本仓库反复出现的可测性策略**。
 - 逐帧累计：首个 delta 记 TTFT，之后每帧记 inter-token 间隔；`type=="error"` 帧主动 `raise`；异常统一落到 `ERROR_CODE/ERROR_MSG`。
 - 环境变量：`ANTHROPIC_API_KEY`（→ `x-api-key`）、`ANTHROPIC_API_BASE`（默认官方）、`ANTHROPIC_VERSION`。`max_tokens` 是 Messages API 必填，缺省兜底 512。
 
@@ -98,7 +98,7 @@ run_benchmark    ← 调度入口，闭环/开环二选一
 - **开环 SCHED_DELAY**：调度延迟=拿到名额时刻−计划到达时刻，对所有已发射请求（含失败）记录，因为客户端排队与请求成败无关。
 
 ### `http_client.py` — HTTP 直连模式（绕开 litellm SDK）
-`--api-base` 设置后直连 OpenAI 兼容 `/chat/completions`。
+`--api-base` 设置后直连 OpenAI 兼容 `/chat/completions`；`--llm-api anthropic` 直连 `/v1/messages`（两种协议的差异收在 `_Protocol` 里，收发与计时共用）。
 - 纯函数 `parse_sse_line` / `extract_delta_text` 可单测；`single_request_sync` 是唯一含 I/O 入口，**自洽处理全部异常，绝不外抛**（与 runner 的 A2 契约一致）。
 - 故意保持**完全同步**：在 runner 分配的专属 `ThreadPoolExecutor` 里跑（尺寸对齐 `num_concurrent_requests`），不用 asyncio 默认 executor（其容量 `min(32, cpu+4)` 高并发下会成隐性瓶颈）。
 - 同样带空 choices 守卫和 empty_response 判定。

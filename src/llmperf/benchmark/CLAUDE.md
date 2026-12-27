@@ -109,6 +109,11 @@ def single_request_sync(model, api_base, api_key_env, num_input_tokens, request_
 - **空流判为失败（A3 硬化，语义变更）**：请求成功返回但 `generated_text == ""`（模型没吐任何 token）时，`error_code` 置为 `"empty_response"`。此前这类请求被计为成功、污染分位数统计。`metrics.summarize` 因此会把它计入 `number_errors` / `error_code_frequency`。
 - **`reasoning_content` 与 `content` 都计入（A1 硬化）**：推理模型的思维链与正文都进 `generated_text` 和 TTFT 判定——对应仓库历史上 `80a6566` 修的"流式下没提取 reasoning_content 导致 TTFT 算错"那个坑。本轮把这段抽成纯函数 `extract_content(delta)`（内部 `_get` 兼容 delta 是 dict 还是 pydantic 对象两种形态），既做对又可脱离网络直接单测四种 delta 形态。
 
+### `/v1/messages` 直连（issue #10）
+- `--llm-api anthropic` / `BenchmarkConfig.llm_api="anthropic"`；`__post_init__` 补齐 `api_base` 与 `api_key_env`，因此复用 HTTP 直连的线程池与分发路径。
+- `http_client._PROTOCOLS` 描述两种协议的差异（URL、请求头、分帧、事件读取）；解析函数在 `llmperf/anthropic_protocol.py`。本模块不得引入 Ray（`test_benchmark_anthropic.py` 有子进程断言）。
+- summary 的 `llm_api`：`anthropic` / `openai` / `litellm`。
+
 ### `__main__.py` / `__init__.py`
 ```python
 def parse_metadata(raw: str) -> Dict[str, str]      # "a=1,b=x=y" → {"a":"1","b":"x=y"}；split("=",1)，重复 key 后覆盖
@@ -147,7 +152,7 @@ BenchmarkConfig: model, mean_input_tokens=550, stddev_input_tokens=150,
                  mean_output_tokens=150, stddev_output_tokens=80,
                  num_concurrent_requests=10, max_num_completed_requests=10,
                  timeout=90, additional_sampling_params={}, request_rate=None,
-                 api_base=None, api_key_env="OPENAI_API_KEY"
+                 api_base=None, api_key_env=None, llm_api=None
 run_benchmark(config) -> (results: List[Dict], wall_clock_s: float)
 ```
 
@@ -206,6 +211,7 @@ python -m pytest tests/test_benchmark_prompts.py tests/test_benchmark_metrics.py
 
 ## 变更记录 (Changelog)
 
+- 2026-12-28（issue #10，直连原生 `/v1/messages`）：新增 `--llm-api anthropic`；协议解析抽到 `llmperf/anthropic_protocol.py`；summary 记录 `llm_api`。
 - 2026-12-28（issue #8）：两种后端采用服务端用量，ITL 改按可见 Token 数，`empty_response` 附服务端输出 Token 数；新增 `record.py`。
 
 - 2026-07-22（HTTP 直连模式）：新增 `--api-base`/`BenchmarkConfig.api_base`——绕开 litellm SDK，`http_client.py` 用 `requests` 直连 OpenAI 兼容 `/chat/completions` 流式端点、手工解析 SSE（含 H3 同款空 `choices` 守卫）。`requests`（同步）经专属 `ThreadPoolExecutor`（尺寸=`num_concurrent_requests`）桥接进 asyncio，不依赖/受限于全局默认 executor 的 32 容量上限。`runner.py` 抽出共享的 `_build_body` 供两条后端复用，`_single_request` 改为薄分发层，闭环/开环调度代码零改动（只多透传一个 `executor` 参数）。summary 新增 `backend`（始终写入）与 `api_base`（设置时写入）两键。不传 `--api-base` 时 litellm 路径行为与输出结构零变化。测试 57 → 74 个函数（pytest 87 例）。

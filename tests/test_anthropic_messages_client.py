@@ -5,7 +5,7 @@ These cover the pure parsing logic so we can validate streaming behaviour
 or Ray runtime.
 """
 
-from llmperf.ray_clients.anthropic_messages_client import (
+from llmperf.anthropic_protocol import (
     extract_delta_text,
     parse_data_line,
 )
@@ -101,7 +101,7 @@ def test_full_stream_surfaces_error_frame():
 
 
 def test_resolve_endpoint_prefers_anthropic_env():
-    from llmperf.ray_clients.anthropic_messages_client import resolve_endpoint
+    from llmperf.anthropic_protocol import resolve_endpoint
 
     env = {
         "ANTHROPIC_API_BASE": "https://a.example",
@@ -114,7 +114,7 @@ def test_resolve_endpoint_prefers_anthropic_env():
 
 def test_resolve_endpoint_falls_back_to_openai_env_and_strips_v1():
     # 网关同时提供 OpenAI 与 Anthropic 协议时，复用 OPENAI_* 且不得拼出 /v1/v1/messages。
-    from llmperf.ray_clients.anthropic_messages_client import resolve_endpoint
+    from llmperf.anthropic_protocol import resolve_endpoint
 
     env = {"OPENAI_API_BASE": "https://gw.example/v1/", "OPENAI_API_KEY": "ok"}
     assert resolve_endpoint(env) == ("https://gw.example/v1/messages", "ok")
@@ -122,7 +122,7 @@ def test_resolve_endpoint_falls_back_to_openai_env_and_strips_v1():
 
 def test_resolve_endpoint_defaults_base_and_requires_key():
     import pytest
-    from llmperf.ray_clients.anthropic_messages_client import resolve_endpoint
+    from llmperf.anthropic_protocol import resolve_endpoint
 
     assert resolve_endpoint({"ANTHROPIC_API_KEY": "ak"}) == (
         "https://api.anthropic.com/v1/messages",

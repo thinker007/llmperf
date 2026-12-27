@@ -129,13 +129,22 @@ python -m llmperf.benchmark \
 
 `--api-key-env` 指定从哪个环境变量取 key（默认 `OPENAI_API_KEY`）。
 
+### 4.4 直连原生 `/v1/messages`
+
+```bash
+python -m llmperf.benchmark --model claude-sonnet-5-6 --llm-api anthropic
+```
+
+地址缺省 `--api-base` → `ANTHROPIC_API_BASE` → 官方；密钥默认读 `ANTHROPIC_API_KEY`。详见 [benchmark.md](./benchmark.md)。
+
 ### 参数速查（benchmark 独有）
 
 | 参数 | 默认 | 含义 |
 |---|---|---|
 | `--request-rate` | 无 | 传了即**开环**，每秒到达请求数（泊松） |
 | `--api-base` | 无 | 传了即 **HTTP 直连**该端点 |
-| `--api-key-env` | `OPENAI_API_KEY` | HTTP 直连时从哪个环境变量取 key |
+| `--api-key-env` | `OPENAI_API_KEY`（`anthropic` 时 `ANTHROPIC_API_KEY`） | HTTP 直连时从哪个环境变量取 key |
+| `--llm-api` | 无 | 只接受 `anthropic`：直连 `/v1/messages` |
 | `--stddev-output-tokens` | 80 | （其余 `--model`/`--mean-*`/`--num-concurrent`/`--max-num`/`--timeout`/`--results-dir`/`--metadata`/`--additional-sampling-params` 同 Ray 路线语义） |
 
 > **参数即防线**：非正数值（如 `--mean-input-tokens 0`）、缺 `=` 的 metadata、非 JSON 对象的 sampling params 都会以**退出码 2** 被拦下并友好报错，不会让压测跑到一半崩池。

@@ -15,7 +15,7 @@ def llm_request(self, request_config: RequestConfig) -> Tuple[Dict[str, Any], st
 
 - `metrics` 的键统一走 `common_metrics` 常量（`TTFT` / `INTER_TOKEN_LAT` / `E2E_LAT` / `REQ_OUTPUT_THROUGHPUT` / `NUM_*` / `ERROR_CODE` / `ERROR_MSG`）。
 - 分词口径统一用固定的 Llama 分词器（`hf-internal-testing/llama-tokenizer`），保证跨模型 token 计数可比。
-- 易错的协议解析（SSE 分帧）应抽成不依赖 Ray/网络的纯函数，便于普通 pytest 断言——`anthropic_messages_client.py` 的 `parse_data_line` / `extract_delta_text` 是**范例**，也是唯一被单测覆盖的客户端。
+- 易错的协议解析（SSE 分帧）应抽成不依赖 Ray/网络的纯函数，便于普通 pytest 断言——`llmperf/anthropic_protocol.py` 的 `parse_data_line` / `extract_delta_text` 是**范例**（Anthropic 客户端与 `benchmark` 共用，不依赖 Ray）。
 
 ## 文件清单
 
