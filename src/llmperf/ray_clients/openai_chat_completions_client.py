@@ -9,6 +9,7 @@ import requests
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import assemble_metrics
+from llmperf.token_accounting import parse_openai_usage, with_include_usage
 
 
 @ray.remote
@@ -28,12 +29,10 @@ class OpenAIChatCompletionsClient(LLMClient):
             "model": model,
             "messages": message,
             "stream": True,
-            # "stream_options": {
-            #        "include_usage": True
-            #    }
         }
         sampling_params = request_config.sampling_params
         body.update(sampling_params or {})
+        with_include_usage(body)
         time_to_next_token = []
         tokens_received = 0
         ttft = 0
@@ -41,6 +40,8 @@ class OpenAIChatCompletionsClient(LLMClient):
         generated_text = ""
         error_msg = ""
         total_request_time = 0
+        usage = None
+        reasoning_delivered = False
 
         error_code = None
 
@@ -86,6 +87,8 @@ class OpenAIChatCompletionsClient(LLMClient):
                         error_msg = data["error"]["message"]
                         error_response_code = data["error"]["code"]
                         raise RuntimeError(data["error"]["message"])
+                    # The usage chunk has empty choices, so read it first.
+                    usage = parse_openai_usage(data.get("usage")) or usage
                     # Check if 'choices' exists
                     if "choices" not in data:
                         continue
@@ -107,6 +110,7 @@ class OpenAIChatCompletionsClient(LLMClient):
                                 time.monotonic() - most_recent_received_token_time
                             )
                         if delta.get("reasoning_content", None):
+                            reasoning_delivered = True
                             generated_text += delta["reasoning_content"]
                         else:
                             generated_text += delta["content"]
@@ -136,6 +140,8 @@ class OpenAIChatCompletionsClient(LLMClient):
             error_code=error_code,
             error_msg=error_msg,
             generated_text=generated_text,
+            usage=usage,
+            reasoning_delivered=reasoning_delivered,
         )
 
         return metrics, generated_text, request_config

@@ -32,6 +32,8 @@ EXPECTED_KEYS = {
     cm.NUM_TOTAL_TOKENS,
     cm.NUM_OUTPUT_TOKENS,
     cm.NUM_INPUT_TOKENS,
+    cm.NUM_VISIBLE_TOKENS,
+    cm.TOKEN_SOURCE,
 }
 PROMPT_LEN = 7
 
@@ -80,7 +82,14 @@ def _fake_post(monkeypatch, module, response):
     monkeypatch.setattr(module, "requests", fake)
 
 
-def run_client(name, fail, monkeypatch, texts=("one ", "two"), post=None):
+def run_client(
+    name,
+    fail,
+    monkeypatch,
+    texts=("one ", "two"),
+    post=None,
+    sampling_params=None,
+):
     """Drive one client's ``llm_request`` and return ``(metrics, text)``.
 
     ``post`` replaces ``requests.post`` for clients that use ``requests``.
@@ -157,7 +166,10 @@ def run_client(name, fail, monkeypatch, texts=("one ", "two"), post=None):
     client = actor_class.__new__(actor_class)  # skip tokenizer download
     client.tokenizer = _Tokenizer()
     config = RequestConfig(
-        model="m", prompt=("hi", PROMPT_LEN), sampling_params={}, llm_api=name
+        model="m",
+        prompt=("hi", PROMPT_LEN),
+        sampling_params=sampling_params or {},
+        llm_api=name,
     )
     metrics, text, returned = client.llm_request(config)
     assert returned is config
@@ -248,3 +260,134 @@ def test_empty_response_counts_as_error_and_skips_latency_stats(monkeypatch):
     assert summary[cm.ERROR_RATE] == 0.5
     assert "empty_response" in summary[cm.ERROR_CODE_FREQ]
     assert summary[cm.TTFT]["min"] == ok[cm.TTFT]
+
+
+def run_openai(monkeypatch, events, sampling_params=None):
+    """Run the OpenAI client over ``events``; also return the request body."""
+    sent = {}
+
+    def post(*args, **kwargs):
+        sent.update(kwargs["json"])
+        return _Response(200, _sse(*events))
+
+    metrics, text = run_client(
+        "openai", False, monkeypatch, post=post, sampling_params=sampling_params
+    )
+    return metrics, text, sent
+
+
+def _delta(**delta):
+    return {"choices": [{"delta": delta}]}
+
+
+@pytest.mark.parametrize(
+    "sampling_params, expected",
+    [
+        (None, {"include_usage": True}),
+        ({"stream_options": {"include_usage": False}}, {"include_usage": False}),
+        (
+            {"stream_options": {"include_obfuscation": False}},
+            {"include_usage": True, "include_obfuscation": False},
+        ),
+    ],
+)
+def test_openai_requests_server_usage_by_default(
+    sampling_params, expected, monkeypatch
+):
+    _, _, body = run_openai(monkeypatch, [_delta(content="a")], sampling_params)
+
+    assert body["stream_options"] == expected
+
+
+def test_openai_null_stream_options_omits_the_field(monkeypatch):
+    _, _, body = run_openai(
+        monkeypatch, [_delta(content="a")], {"stream_options": None}
+    )
+
+    assert "stream_options" not in body
+
+
+def _usage(completion_tokens, reasoning_tokens=None):
+    usage = {"prompt_tokens": 5, "completion_tokens": completion_tokens}
+    if reasoning_tokens is not None:
+        usage["completion_tokens_details"] = {"reasoning_tokens": reasoning_tokens}
+    return {"choices": [], "usage": usage}
+
+
+def _finalize(metrics, text):
+    """Finalize with a whitespace tokenizer as the local estimate."""
+    return finalize_request_metrics(metrics, text, lambda t: len(t.split()))
+
+
+def test_server_usage_replaces_the_local_estimate(monkeypatch):
+    metrics, text, _ = run_openai(
+        monkeypatch, [_delta(content="one two"), _usage(10, reasoning_tokens=0)]
+    )
+
+    final = _finalize(metrics, text)
+
+    assert final[cm.TOKEN_SOURCE] == "server"
+    assert final[cm.NUM_OUTPUT_TOKENS] == 10
+    assert final[cm.NUM_TOTAL_TOKENS] == PROMPT_LEN + 10
+    assert final[cm.REQ_OUTPUT_THROUGHPUT] == pytest.approx(10 / final[cm.E2E_LAT])
+    assert final[cm.INTER_TOKEN_LAT] == pytest.approx(
+        (final[cm.E2E_LAT] - final[cm.TTFT]) / 9
+    )
+
+
+def test_missing_server_usage_falls_back_to_local_estimate(monkeypatch):
+    metrics, text, _ = run_openai(
+        monkeypatch, [_delta(content="one two"), {"choices": [], "usage": None}]
+    )
+
+    final = _finalize(metrics, text)
+
+    assert final[cm.TOKEN_SOURCE] == "local_estimate"
+    assert final[cm.NUM_OUTPUT_TOKENS] == 2
+    assert final[cm.NUM_VISIBLE_TOKENS] == 2
+
+
+@pytest.mark.parametrize(
+    "delta, usage, visible",
+    [
+        # hidden reasoning with details: subtract it
+        ({"content": "a b c"}, _usage(100, reasoning_tokens=90), 10),
+        # reasoning not delivered and no details: local estimate
+        ({"content": "a b c"}, _usage(100), 3),
+        # reasoning delivered in the stream: every output token is visible
+        ({"reasoning_content": "a b c"}, _usage(100, reasoning_tokens=90), 100),
+        ({"reasoning_content": "a b c"}, _usage(100), 100),
+        # details that exceed the output count cannot be trusted
+        ({"content": "a b c"}, _usage(10, reasoning_tokens=90), 3),
+    ],
+)
+def test_itl_divides_by_visible_tokens(delta, usage, visible, monkeypatch):
+    metrics, text, _ = run_openai(monkeypatch, [_delta(**delta), usage])
+
+    final = _finalize(metrics, text)
+
+    assert final[cm.NUM_OUTPUT_TOKENS] == usage["usage"]["completion_tokens"]
+    assert final[cm.NUM_VISIBLE_TOKENS] == visible
+    assert final[cm.INTER_TOKEN_LAT] == pytest.approx(
+        (final[cm.E2E_LAT] - final[cm.TTFT]) / (visible - 1)
+    )
+
+
+def test_zero_server_output_with_visible_text_is_treated_as_missing(monkeypatch):
+    metrics, text, _ = run_openai(monkeypatch, [_delta(content="a b"), _usage(0)])
+
+    final = _finalize(metrics, text)
+
+    assert final[cm.TOKEN_SOURCE] == "local_estimate"
+    assert final[cm.NUM_OUTPUT_TOKENS] == 2
+
+
+def test_empty_response_reports_server_output_tokens(monkeypatch):
+    metrics, text, _ = run_openai(monkeypatch, [_usage(64, reasoning_tokens=64)])
+
+    final = _finalize(metrics, text)
+
+    assert final[cm.ERROR_CODE] == "empty_response"
+    assert "server output tokens: 64" in final[cm.ERROR_MSG]
+    assert final[cm.NUM_OUTPUT_TOKENS] == 64
+    assert final[cm.INTER_TOKEN_LAT] == 0

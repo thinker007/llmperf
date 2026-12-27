@@ -1,0 +1,98 @@
+"""Token counting rules shared by both benchmark routes.
+
+Terms follow GLOSSARY.md. This module must not import Ray: the asyncio
+``benchmark`` package uses it too.
+"""
+
+from typing import Any, Dict, NamedTuple, Optional
+
+# Where a request's output token count came from.
+TOKEN_SOURCE_SERVER = "server"
+TOKEN_SOURCE_LOCAL = "local_estimate"
+
+
+class ServerUsage(NamedTuple):
+    """Token counts reported by the server for one request.
+
+    ``output_tokens`` includes reasoning. ``reasoning_tokens`` is None when the
+    server gave no breakdown, which is not the same as 0.
+    """
+
+    output_tokens: int
+    reasoning_tokens: Optional[int] = None
+
+
+class TokenCounts(NamedTuple):
+    output_tokens: int
+    visible_tokens: int
+    source: str
+
+
+def parse_openai_usage(usage: Any) -> Optional[ServerUsage]:
+    """Read a Chat Completions ``usage`` object; None if it has no output count."""
+    if not isinstance(usage, dict):
+        return None
+    output_tokens = usage.get("completion_tokens")
+    if not isinstance(output_tokens, int):
+        return None
+    details = usage.get("completion_tokens_details")
+    reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+    return ServerUsage(output_tokens, reasoning if isinstance(reasoning, int) else None)
+
+
+def server_visible_tokens(
+    usage: Optional[ServerUsage], reasoning_delivered: bool
+) -> Optional[int]:
+    """Visible Token count according to the server, or None if it cannot tell.
+
+    ``reasoning_delivered`` says whether reasoning text arrived in the stream.
+    If it did, every output token is visible. If not, the reasoning count is
+    subtracted; without one (or with one exceeding the output count) hidden
+    reasoning cannot be ruled out, so the caller must use its local estimate.
+    """
+    if usage is None:
+        return None
+    if reasoning_delivered:
+        return usage.output_tokens
+    reasoning = usage.reasoning_tokens
+    if reasoning is None or reasoning > usage.output_tokens:
+        return None
+    return usage.output_tokens - reasoning
+
+
+def resolve_token_counts(
+    server_output: Optional[int],
+    server_visible: Optional[int],
+    local_tokens: int,
+) -> TokenCounts:
+    """Combine server usage with the local estimate of the received text.
+
+    Server usage wins. A server count of 0 alongside received text is treated
+    as missing.
+    """
+    if server_output is None or (server_output <= 0 and local_tokens > 0):
+        return TokenCounts(local_tokens, local_tokens, TOKEN_SOURCE_LOCAL)
+    visible = local_tokens if server_visible is None else server_visible
+    return TokenCounts(server_output, visible, TOKEN_SOURCE_SERVER)
+
+
+def inter_token_latency(e2e_s: float, ttft_s: float, visible_tokens: int) -> float:
+    """``(E2E - TTFT) / (visible tokens - 1)``; 0 with at most one visible token."""
+    if visible_tokens <= 1:
+        return 0
+    # A request that failed mid-stream has a TTFT but E2E=0.
+    return max(e2e_s - ttft_s, 0) / (visible_tokens - 1)
+
+
+def with_include_usage(body: Dict[str, Any]) -> Dict[str, Any]:
+    """Ask an OpenAI-compatible stream for server usage, in place.
+
+    Apply after merging user parameters into ``body``. ``"stream_options": null``
+    removes the field, for gateways that reject it.
+    """
+    options = body.get("stream_options", {})
+    if options is None:
+        del body["stream_options"]
+    else:
+        body["stream_options"] = {"include_usage": True, **options}
+    return body
