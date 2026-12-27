@@ -31,6 +31,7 @@ def llm_request(self, request_config: RequestConfig) -> Tuple[Dict[str, Any], st
 
 - **指标装配统一走 `metrics_assembly.assemble_metrics()`**：客户端只负责采集原始量（逐 token 间隔列表、TTFT、总耗时、token 数、错误信息），不要手写 metrics 字典。客户端回传的 `INTER_TOKEN_LAT` 只是占位值（间隔之和，标量），最终值由 `token_benchmark_ray.py::finalize_request_metrics()` 计算：流式客户端为 `(E2E - TTFT) / (可见 Token 数 - 1)`（可见 Token 数不大于 1 时为 0）；VertexAI（TTFT < 0）仍为和值除以输出 token 数。
 - **`empty_response`（issue #3）**：没有错误码且没有可见文本的响应（如 HTTP 200 空流）由 `assemble_metrics()` 记为 `empty_response`，计入错误率，不进延迟分位数（与 benchmark 一致）。已有错误码不被覆盖。因此客户端的 `except` 分支必须给出非 `None` 的错误码，拿不到时记 `-1`，否则失败请求会被误记成 `empty_response`。
+- **服务端用量（issue #7）**：计数规则在 `llmperf/token_accounting.py`（不依赖 Ray）。目前只有 OpenAI 客户端读取服务端用量：默认带 `stream_options.include_usage`（`--additional-sampling-params '{"stream_options": null}'` 可去掉该字段），把 `usage` 与 `reasoning_delivered` 传给 `assemble_metrics()`。每个请求记 `output_token_source`（`server` / `local_estimate`）和 `number_visible_tokens`；`empty_response` 的错误信息附服务端输出 Token 数。
 - **失败记录（issue #4）**：`litellm_client.py` 失败时记异常信息和异常的 `status_code`（没有则记 -1）；`sagemaker_client.py` 的 `ttft` 始终是相对请求开始的耗时，没读到任何行就失败时为 0。
 - 5 个客户端的返回类型注解仍写作 `-> Dict[str, Any]`，与契约 `-> Tuple[...]` 不符（运行期返回值正确，仅注解误导）。
 
@@ -42,6 +43,7 @@ def llm_request(self, request_config: RequestConfig) -> Tuple[Dict[str, Any], st
 
 ## 变更记录 (Changelog)
 
+- 2026-12-28（issue #7，OpenAI 客户端采用服务端用量）：新增 `llmperf/token_accounting.py`；`assemble_metrics()` 增加可选参数 `usage` / `reasoning_delivered`（不读服务端用量的客户端无需改动）。
 - 2026-12-28（失败记录可诊断，issue #4）：LiteLLM 失败时 `error_msg`/`error_code` 带异常信息和状态码；SageMaker 读流中途失败时 TTFT 不再是绝对时钟值。
 - 2026-12-27（Ray 客户端指标装配收口）：5 个客户端末尾重复的 metrics 装配块抽成 `ray_clients/metrics_assembly.py::assemble_metrics()`（纯函数，参数全部 keyword-only 且必填，漏传直接 `TypeError`；吞吐量在函数内统一计算）。顺带修复：sagemaker/vertexai 原先把 `INTER_TOKEN_LAT` 存成列表，`finalize_request_metrics()` 做 `/=` 时抛 `TypeError`，现统一为和值。新增 `tests/test_ray_client_metrics.py`（4 函数 / 25 例，假网络+假时钟驱动 5 个客户端），全仓 118 函数 / 153 例全绿；openai/anthropic/litellm 输出经重构前后快照对比逐字段一致。sagemaker/vertexai 仅用假后端验证过，未连真实端点。
 - 2026-11-21（Ray 路线原生 Anthropic 按密钥自动路由）：`token_benchmark_ray.py --llm-api` 默认值改为 `None`，由 `common.resolve_llm_api()` 决定——显式值优先，否则按已配置的密钥判定：只配 `ANTHROPIC_API_KEY` 走原生 `/v1/messages` 客户端，其余（只配 `OPENAI_API_KEY`、两者都配、都没配）仍走 `openai`。`anthropic_messages_client.resolve_endpoint()` 抽成纯函数：`ANTHROPIC_*` 优先，缺失时回退 `OPENAI_API_BASE/KEY`（去尾部 `/v1`，防 `/v1/v1/messages`）。新增 7 个测试函数，全仓 111 函数 / 125 例全绿；实测 `--model anthropic-ccmax/claude-sonnet-5-5` 三条路径（显式 `anthropic`、仅 `ANTHROPIC_*` 自动、仅 `OPENAI_*` 自动 → `openai`）经同一网关均 0 错误。

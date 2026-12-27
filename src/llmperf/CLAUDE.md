@@ -65,6 +65,12 @@ def construct_clients(llm_api, num_clients):
 
 **坑点（对应 git log 中的 #59 修复）**：`launch_requests` 的"仅在有空闲 Actor 时提交"设计，与压测循环里"先 launch 再 get_next_ready，不 block"的组合方式，如果调用节奏不对，容易出现"并发数塌陷"——即所有 Actor 都在处理慢请求时，无法提交新任务，直到有一个恰好完成。`token_benchmark_ray.py` 目前通过多线程（每个线程一个独立的 `RequestsLauncher` + 单 Actor）来规避这个问题（见下）。`src/llmperf/benchmark/` 的设计文档中专门用 worker-pool 模型再次分析并修正了这类"批处理语义"缺陷。
 
+### `token_accounting.py`（两条路线共用，不得引入 Ray）
+- `ServerUsage` / `parse_openai_usage()`：读取服务端用量；`with_include_usage()`：给请求体加 `stream_options.include_usage`（`"stream_options": null` 去掉该字段）。
+- `server_visible_tokens()`：推理内容已下发则可见数 = 输出数；未下发则减去推理数；没有推理明细（或明细大于输出数）返回 `None`，即 ITL 改用本地估算。
+- `resolve_token_counts()`：服务端用量优先，缺失时（含“有文本却报 0”）退回本地估算，并给出来源。
+- `inter_token_latency()`：`(E2E - TTFT) / (可见 Token 数 - 1)`。
+
 ### `common_metrics.py`
 纯字符串常量模块，定义所有指标的字典 key 名（如 `TTFT = "ttft_s"`、`INTER_TOKEN_LAT = "inter_token_latency_s"`）。所有客户端、聚合逻辑都从这里 import 常量而不是硬编码字符串（DRY）。
 
@@ -110,7 +116,7 @@ token_benchmark_ray.py
   → 用 LlamaTokenizerFast 对 generated_text 重新计数，覆盖客户端自己数的 tokens_received
     （只有 Anthropic/OpenAI/LiteLLM 客户端逐 delta 自增的计数会被这一步覆盖；
      SageMaker/VertexAI 客户端本身就已经用 Llama tokenizer 计数）
-  → finalize_request_metrics() 重算 INTER_TOKEN_LAT / NUM_TOTAL_TOKENS / REQ_OUTPUT_THROUGHPUT
+  → finalize_request_metrics() 确定输出/可见 Token 数及来源，重算 INTER_TOKEN_LAT / NUM_TOTAL_TOKENS / REQ_OUTPUT_THROUGHPUT
     （ITL = (E2E - TTFT) / (可见 Token 数 - 1)，不大于 1 时为 0；非流式的 VertexAI 仍取均值）
   → metrics_summary() 用 pandas 算分位数 + 错误率
   → LLMPerfResults 包装 + flatten_dict + json.dump 落盘

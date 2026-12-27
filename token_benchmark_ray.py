@@ -21,6 +21,11 @@ from llmperf.common import (
 
 from llmperf.models import RequestConfig
 from llmperf.requests_launcher import RequestsLauncher
+from llmperf.token_accounting import (
+    TOKEN_SOURCE_SERVER,
+    inter_token_latency,
+    resolve_token_counts,
+)
 from llmperf.utils import (
     randomly_sample_sonnet_lines_prompt,
     LLMPerfResults,
@@ -34,36 +39,46 @@ from transformers import LlamaTokenizerFast
 def finalize_request_metrics(
     request_metrics: Dict[str, Any], gen_text: str, get_token_length
 ) -> Dict[str, Any]:
-    """Recompute the output-token-dependent fields of a single request's metrics.
+    """Settle the output-token-dependent fields of a single request's metrics.
 
     Both the main completion loop and the end-of-run cleanup sweep turn a
     client-reported ``request_metrics`` dict plus the raw generated text into the
-    same final shape (recounted output tokens, inter-token latency, total tokens,
-    throughput). Sharing this implementation keeps the two call sites from ever
-    computing inter-token latency from a different token count.
+    same final shape (output and visible tokens, their source, inter-token
+    latency, total tokens, throughput). Sharing this implementation keeps the
+    two call sites from ever computing them differently.
 
-    Inter-token latency is ``(E2E - TTFT) / (visible tokens - 1)``, or 0 with at
-    most one visible token. A non-streaming client reports a negative TTFT
-    because it cannot measure it; its latency stays the mean over all tokens.
+    Output tokens come from server usage when the client reported it, otherwise
+    from the local estimate (see ``llmperf.token_accounting``). Inter-token
+    latency divides by visible tokens. A non-streaming client reports a negative
+    TTFT because it cannot measure it; its latency stays the mean over all
+    tokens.
     """
-    num_output_tokens = get_token_length(gen_text)
+    server_output = None
+    if request_metrics.get(common_metrics.TOKEN_SOURCE) == TOKEN_SOURCE_SERVER:
+        server_output = request_metrics[common_metrics.NUM_OUTPUT_TOKENS]
+    counts = resolve_token_counts(
+        server_output,
+        request_metrics.get(common_metrics.NUM_VISIBLE_TOKENS),
+        get_token_length(gen_text),
+    )
     ttft = request_metrics[common_metrics.TTFT]
     e2e_lat = request_metrics[common_metrics.E2E_LAT]
-    if ttft < 0 and num_output_tokens:
-        request_metrics[common_metrics.INTER_TOKEN_LAT] /= num_output_tokens
-    elif ttft >= 0 and num_output_tokens > 1:
-        # A request that failed mid-stream has a TTFT but E2E=0.
-        request_metrics[common_metrics.INTER_TOKEN_LAT] = max(e2e_lat - ttft, 0) / (
-            num_output_tokens - 1
+    if ttft < 0 and counts.output_tokens:
+        request_metrics[common_metrics.INTER_TOKEN_LAT] /= counts.output_tokens
+    elif ttft >= 0:
+        request_metrics[common_metrics.INTER_TOKEN_LAT] = inter_token_latency(
+            e2e_lat, ttft, counts.visible_tokens
         )
     else:
         request_metrics[common_metrics.INTER_TOKEN_LAT] = 0
-    request_metrics[common_metrics.NUM_OUTPUT_TOKENS] = num_output_tokens
+    request_metrics[common_metrics.TOKEN_SOURCE] = counts.source
+    request_metrics[common_metrics.NUM_VISIBLE_TOKENS] = counts.visible_tokens
+    request_metrics[common_metrics.NUM_OUTPUT_TOKENS] = counts.output_tokens
     request_metrics[common_metrics.NUM_TOTAL_TOKENS] = (
-        request_metrics[common_metrics.NUM_INPUT_TOKENS] + num_output_tokens
+        request_metrics[common_metrics.NUM_INPUT_TOKENS] + counts.output_tokens
     )
     request_metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = (
-        num_output_tokens / e2e_lat if e2e_lat else 0
+        counts.output_tokens / e2e_lat if e2e_lat else 0
     )
     return request_metrics
 
