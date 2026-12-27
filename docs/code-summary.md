@@ -194,7 +194,7 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 
 ### 10.4 正确性校验（`llm_correctness.py`）的判定逻辑
 
-- 造题：随机整数 → `num2words` 转英文单词 → 让模型转回数字，`temperature=0` 求确定性。
+- 造题：随机整数 → `num2words` 转英文单词 → 让模型转回数字。默认不发送 `temperature`（有些模型只接受默认值，发 0 会 400），因此不匹配率可能随机波动；需要时用 `--additional-sampling-params '{"temperature": 0.0}'` 传入。
 - 判对：先用正则 `(\d+),(?=\d)` **去掉数字内千分位逗号**（把 `1,234` 归一成 `1234`），再 `findall(r"\d+")` 抽出所有数字串，断言期望值的字符串形式**在其中**。这套宽松匹配容忍模型多说话（"The number is 42 ..."），但也意味着只要模型输出里**任何位置**出现该数字就算过——是有意的宽松，不是精确等值。
 - 排空节奏：每积累 `num_concurrent_requests` 次迭代才 `get_next_ready()` 批量收一次，降低轮询开销。
 
