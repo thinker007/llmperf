@@ -44,6 +44,7 @@ python -m pytest tests/ -v
 
 ## 变更记录 (Changelog)
 
+- 2026-12-27（`llm_correctness.py` 默认不再发送 `temperature`，issue #5）：采样参数只来自 `--additional-sampling-params`，只接受默认温度的模型不再 400；代价是不匹配率可能随机波动。`test_llm_correctness.py` 新增 2 例（默认不含、显式传入照发）。下方 2026-11-21 条目里“固定发 `temperature: 0.0`”的注意事项已失效。
 - 2026-12-27（Ray 客户端指标装配收口）：5 个客户端末尾重复的 metrics 装配块抽成 `ray_clients/metrics_assembly.py::assemble_metrics()`（纯函数，参数全部 keyword-only 且必填，漏传直接 `TypeError`；吞吐量在函数内统一计算）。顺带修复：sagemaker/vertexai 原先把 `INTER_TOKEN_LAT` 存成列表，`finalize_request_metrics()` 做 `/=` 时抛 `TypeError`，现统一为和值。新增 `tests/test_ray_client_metrics.py`（4 函数 / 25 例，假网络+假时钟驱动 5 个客户端），全仓 118 函数 / 153 例全绿；openai/anthropic/litellm 输出经重构前后快照对比逐字段一致。sagemaker/vertexai 仅用假后端验证过，未连真实端点。
 - 2026-11-21（`llm_correctness.py` 按密钥自动选协议）：`--llm-api` 默认改 `None`，复用 `common.resolve_llm_api(args.llm_api, os.environ)`；help 文案抽成 `common.LLM_API_HELP` 由两个脚本共用（DRY）。`test_llm_correctness.py` 新增 3 例（默认 `None`、接线、help 写明 openai/anthropic）。全仓 114 函数 / 128 例全绿；实测仅 `ANTHROPIC_*` → anthropic、仅 `OPENAI_*` → openai。注意：该脚本固定发 `temperature: 0.0`，只接受 `temperature=1` 的模型会 400，需 `--additional-sampling-params '{"temperature": 1}'`。
 - 2026-11-21（Anthropic 自动路由）：`test_common.py` 新增 4 例（`resolve_llm_api` 显式优先 / 仅 `ANTHROPIC_API_KEY` → `anthropic` / 仅 `OPENAI_API_KEY` 或都没配 → `openai` / 两者都配保持 `openai`）；`test_anthropic_messages_client.py` 新增 3 例（`resolve_endpoint` 的 `ANTHROPIC_*` 优先、`OPENAI_*` 回退并去尾部 `/v1`、默认 base 与缺 key 报错）。计数 104→111 函数、118→125 例。
