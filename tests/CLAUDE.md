@@ -10,8 +10,6 @@
 python -m pytest tests/ -v
 ```
 
-CI（`.github/workflows/ci.yml`）在 push 和 PR 时于 Python 3.8 / 3.9 / 3.10 上运行 `pytest`，并以 black 25.11.0 做 `--check`；测试不得依赖 API 密钥或真实端点。
-
 当前全绿：**12 个文件 / 118 个测试函数 / pytest 展开 153 例**（2026-12-27 实测核对）。
 
 ## 文件清单
