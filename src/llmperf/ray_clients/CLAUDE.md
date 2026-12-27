@@ -30,6 +30,7 @@ def llm_request(self, request_config: RequestConfig) -> Tuple[Dict[str, Any], st
 ## 已知口径差异与遗留问题（改动前必读）
 
 - **指标装配统一走 `metrics_assembly.assemble_metrics()`**：客户端只负责采集原始量（逐 token 间隔列表、TTFT、总耗时、token 数、错误信息），不要手写 metrics 字典。`INTER_TOKEN_LAT` 一律存标量和值，由 `token_benchmark_ray.py::finalize_request_metrics()` 再除以输出 token 数。
+- **`empty_response`（issue #3）**：没有错误码且没有可见文本的响应（如 HTTP 200 空流）由 `assemble_metrics()` 记为 `empty_response`，计入错误率，不进延迟分位数（与 benchmark 一致）。已有错误码不被覆盖。因此客户端的 `except` 分支必须给出非 `None` 的错误码，拿不到时记 `-1`，否则失败请求会被误记成 `empty_response`。
 - **仍存在的小问题**：`litellm_client.py` 失败时 `error_msg` 恒为空、`error_code` 恒为 -1；`sagemaker_client.py` 若在读流中途失败，`ttft` 会是绝对时钟值。
 - 5 个客户端的返回类型注解仍写作 `-> Dict[str, Any]`，与契约 `-> Tuple[...]` 不符（运行期返回值正确，仅注解误导）。
 

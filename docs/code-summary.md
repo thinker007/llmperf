@@ -123,7 +123,7 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 |---|---|---|
 | ITL | 客户端回传 `sum(time_to_next_token)`（≈E2E），入口再 **`/= 输出token数`** 得逐字均值 | `(e2e - ttft) / (out - 1)` **有意修正** |
 | token 计数 | 固定 Llama 分词器 | `litellm.token_counter`（随模型变） |
-| 空流 | 不特判 | 判 `empty_response` 错误 |
+| 空流（无可见文本） | 判 `empty_response` 错误（`assemble_metrics`，已有错误码不覆盖） | 判 `empty_response` 错误 |
 | prompt 随机性 | `random.seed(11111)` **可复现** | 未播种，逐次不同 |
 
 改任何"指标口径"前，先确认改的是哪条路线。**Ray 侧 ITL 不是"间隔之和"本身**：客户端 `openai_chat_completions_client.py:135` 存的是间隔求和（注释直言"约等于 E2E"），真正的逐字延迟是在入口 `token_benchmark_ray.py` 再除以输出 token 数得到的——这条除法是口径的关键一步。**两条代码路径（主循环/收尾）曾经除数不一致（发现 A），已于 2026-09-10 修复**：两处都改调同一个 `finalize_request_metrics()`，不会再出现同一批请求走两条路得到不同 ITL 的情况，详见 §11。

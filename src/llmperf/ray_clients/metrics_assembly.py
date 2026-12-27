@@ -12,13 +12,21 @@ def assemble_metrics(
     prompt_len: int,
     error_code: Optional[Union[int, str]],
     error_msg: str,
+    generated_text: str,
 ) -> Dict[str, Any]:
     """Build the metrics dict that every Ray client returns for one request.
 
     All arguments are keyword-only and required, so a client cannot silently
     leave one out. Inter-token latency is stored as the sum of the gaps;
     ``finalize_request_metrics`` later divides it by the output token count.
+
+    A request with no error code and no visible text is an ``empty_response``
+    error, so it stays out of the latency quantiles. An existing error code
+    is never overwritten.
     """
+    if error_code is None and not generated_text:
+        error_code = "empty_response"
+        error_msg = error_msg or "response contained no visible text"
     return {
         common_metrics.ERROR_CODE: error_code,
         common_metrics.ERROR_MSG: error_msg,

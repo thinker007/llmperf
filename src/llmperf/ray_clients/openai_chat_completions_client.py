@@ -117,7 +117,8 @@ class OpenAIChatCompletionsClient(LLMClient):
             total_request_time = time.monotonic() - start_time
 
         except Exception as e:
-            error_code = error_response_code
+            # 流内错误可能带 "code": null；留 None 会被判成 empty_response。
+            error_code = -1 if error_response_code is None else error_response_code
             tokens_received = 1
             print("-------------body-------------")
             print(body)
@@ -134,6 +135,7 @@ class OpenAIChatCompletionsClient(LLMClient):
             prompt_len=prompt_len,
             error_code=error_code,
             error_msg=error_msg,
+            generated_text=generated_text,
         )
 
         return metrics, generated_text, request_config

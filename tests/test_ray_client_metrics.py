@@ -19,7 +19,7 @@ from llmperf.ray_clients import (
     sagemaker_client,
     vertexai_client,
 )
-from token_benchmark_ray import finalize_request_metrics
+from token_benchmark_ray import finalize_request_metrics, metrics_summary
 
 CLIENTS = ["openai", "anthropic", "litellm", "sagemaker", "vertexai"]
 EXPECTED_KEYS = {
@@ -80,17 +80,17 @@ def _fake_post(monkeypatch, module, response):
     monkeypatch.setattr(module, "requests", fake)
 
 
-def run_client(name, fail, monkeypatch):
-    """Drive one client's ``llm_request`` and return ``(metrics, text)``."""
+def run_client(name, fail, monkeypatch, texts=("one ", "two"), post=None):
+    """Drive one client's ``llm_request`` and return ``(metrics, text)``.
+
+    ``post`` replaces ``requests.post`` for clients that use ``requests``.
+    """
     status = 500 if fail else 200
     if name == "openai":
         module, cls = openai_chat_completions_client, "OpenAIChatCompletionsClient"
         monkeypatch.setenv("OPENAI_API_BASE", "http://fake/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "k")
-        lines = _sse(
-            {"choices": [{"delta": {"content": "one "}}]},
-            {"choices": [{"delta": {"content": "two"}}]},
-        )
+        lines = _sse(*[{"choices": [{"delta": {"content": t}}]} for t in texts])
         _fake_post(monkeypatch, module, _Response(status, lines))
     elif name == "anthropic":
         module, cls = anthropic_messages_client, "AnthropicMessagesClient"
@@ -101,7 +101,7 @@ def run_client(name, fail, monkeypatch):
                     "type": "content_block_delta",
                     "delta": {"type": "text_delta", "text": t},
                 }
-                for t in ("one ", "two")
+                for t in texts
             ]
         )
         _fake_post(monkeypatch, module, _Response(status, lines))
@@ -116,7 +116,7 @@ def run_client(name, fail, monkeypatch):
                 types.SimpleNamespace(
                     choices=[types.SimpleNamespace(delta={"content": t})]
                 )
-                for t in ("one ", "two")
+                for t in texts
             ]
 
         monkeypatch.setattr(litellm, "completion", completion)
@@ -131,7 +131,7 @@ def run_client(name, fail, monkeypatch):
         def invoke(**kwargs):
             if fail:
                 raise RuntimeError("boom")
-            body = json.dumps([{"generation": {"content": "one two"}}]).encode()
+            body = json.dumps([{"generation": {"content": "".join(texts)}}]).encode()
             return {"Body": [{"PayloadPart": {"Bytes": body + b"\n"}}]}
 
         runtime = types.SimpleNamespace(invoke_endpoint_with_response_stream=invoke)
@@ -147,9 +147,11 @@ def run_client(name, fail, monkeypatch):
             "GCLOUD_ACCESS_TOKEN",
         ):
             monkeypatch.setenv(var, "x")
-        payload = {"predictions": ["Input: p\nOutput:\none two"]}
+        payload = {"predictions": ["Input: p\nOutput:\n" + "".join(texts)]}
         _fake_post(monkeypatch, module, _Response(status, payload=payload))
 
+    if post is not None:
+        monkeypatch.setattr(module, "requests", types.SimpleNamespace(post=post))
     _fake_clock(monkeypatch, module)
     actor_class = getattr(module, cls).__ray_metadata__.modified_class
     client = actor_class.__new__(actor_class)  # skip tokenizer download
@@ -197,3 +199,52 @@ def test_metrics_survive_benchmark_finalization(name, fail, monkeypatch):
     metrics, text = run_client(name, fail, monkeypatch)
     final = finalize_request_metrics(metrics, text, lambda t: len(t.split()))
     assert isinstance(final[cm.INTER_TOKEN_LAT], (int, float))
+
+
+@pytest.mark.parametrize("name", CLIENTS)
+def test_response_without_visible_text_is_empty_response(name, monkeypatch):
+    metrics, text = run_client(name, False, monkeypatch, texts=())
+    assert text == ""
+    assert metrics[cm.ERROR_CODE] == "empty_response"
+    assert metrics[cm.ERROR_MSG]
+
+
+@pytest.mark.parametrize("name", CLIENTS)
+def test_failed_request_keeps_its_error_code(name, monkeypatch):
+    metrics, _ = run_client(name, True, monkeypatch)
+    assert metrics[cm.ERROR_CODE] != "empty_response"
+
+
+def test_vertexai_request_that_never_got_a_response_is_not_empty_response(
+    monkeypatch,
+):
+    def post(*args, **kwargs):
+        raise ConnectionError("connection refused")
+
+    metrics, _ = run_client("vertexai", True, monkeypatch, post=post)
+
+    assert metrics[cm.ERROR_CODE] == -1
+    assert metrics[cm.ERROR_MSG] == "connection refused"
+
+
+def test_openai_stream_error_with_null_code_is_not_empty_response(monkeypatch):
+    lines = _sse({"error": {"message": "overloaded", "code": None}})
+
+    metrics, _ = run_client(
+        "openai", True, monkeypatch, post=lambda *a, **k: _Response(200, lines)
+    )
+
+    assert metrics[cm.ERROR_CODE] == -1
+    assert metrics[cm.ERROR_MSG] == "overloaded"
+
+
+def test_empty_response_counts_as_error_and_skips_latency_stats(monkeypatch):
+    ok, _ = run_client("openai", False, monkeypatch)
+    empty, _ = run_client("openai", False, monkeypatch, texts=())
+
+    summary = metrics_summary([ok, empty], 0, 10)
+
+    assert summary[cm.NUM_ERRORS] == 1
+    assert summary[cm.ERROR_RATE] == 0.5
+    assert "empty_response" in summary[cm.ERROR_CODE_FREQ]
+    assert summary[cm.TTFT]["min"] == ok[cm.TTFT]
