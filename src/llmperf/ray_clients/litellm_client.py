@@ -47,7 +47,6 @@ class LiteLLMClient(LLMClient):
         time_to_next_token = []
         tokens_received = 0
         ttft = 0
-        error_response_code = -1
         generated_text = ""
         error_msg = ""
         total_request_time = 0
@@ -83,10 +82,14 @@ class LiteLLMClient(LLMClient):
             total_request_time = time.monotonic() - start_time
 
         except Exception as e:
-            error_code = error_response_code
+            error_msg = str(e)
+            # -1: the exception has no HTTP status. None would be classed
+            # as empty_response by assemble_metrics.
+            status_code = getattr(e, "status_code", None)
+            error_code = -1 if status_code is None else status_code
 
             print(f"Warning Or Error: {e}")
-            print(error_response_code)
+            print(error_code)
 
         metrics = assemble_metrics(
             time_to_next_token=time_to_next_token,
