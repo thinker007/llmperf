@@ -25,7 +25,7 @@
 
 ## 2. 两条路线，先选对入口
 
-llmperf 有两个能跑的压测入口，**指标数字不能跨路线直接对比**（尤其 ITL 算法不同）。先按下表选：
+llmperf 有两个能跑的压测入口，**指标数字不能跨路线直接对比**（尤其 token 计数口径不同）。先按下表选：
 
 | 你的情况 | 用哪条 | 命令入口 |
 |---|---|---|
@@ -170,7 +170,7 @@ python -m llmperf.benchmark \
 
 ## 6. 三个必须知道的坑
 
-1. **别跨路线对比数字**。Ray 与 benchmark 的 ITL 算法、token 计数口径、prompt 随机性都不同（细节见 `docs/code-summary.md` §6）。同一维度只在同一路线内比。
+1. **别跨路线对比数字**。Ray 与 benchmark 的 token 计数口径、prompt 随机性都不同（细节见 `docs/code-summary.md` §6）。同一维度只在同一路线内比。
 2. **`--mean-output-tokens` 不是「保证输出这么多」**，它是 `max_tokens` 上限，模型可能提前停。
 3. **环境依赖有坑**（2026-07-25 复核）：当前 `.venv` 是 `pydantic 2.4.2 + litellm 1.73.6`，二者不兼容会导致 `import litellm` 失败、benchmark 路线跑不起来。修法二选一：`pip install 'pydantic>=2.5,<3'` 或 `pip install 'litellm==1.61.13'`。Ray 路线的原生 Anthropic/OpenAI 客户端不吃这条依赖。
 

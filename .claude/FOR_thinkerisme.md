@@ -135,6 +135,8 @@ ITL = (端到端延迟 − 首字延迟) / (输出 token 数 − 1)   当输出 
 ```
 语义清楚："掐头去尾后剩下的时间，摊到每个 token 间隔上"。**代价是新旧两版的 ITL 数值不可以直接比较**——这个事实在 `docs/benchmark.md` 里专门用 ⚠️ 标出来了,不然以后有人拿新旧结果画在一张图上对比,会得出错误结论。
 
+后来 Ray 路线的流式客户端也换成了这个公式。教训是：同名指标两套算法迟早要还债，能在一个汇合点（这里是 `finalize_request_metrics()`）算，就别让五个客户端各算各的。VertexAI 是非流式，没有“首字”可言，所以仍取均值。
+
 ### 这次踩的坑：一个从"抄"过来的死循环 bug
 `prompts.py` 的采样逻辑是照抄 `utils.py::randomly_sample_sonnet_lines_prompt` 的（只是把固定分词器换成 `token_counter`）。原逻辑里有一段：
 ```python

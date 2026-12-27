@@ -16,8 +16,8 @@ def assemble_metrics(
     """Build the metrics dict that every Ray client returns for one request.
 
     All arguments are keyword-only and required, so a client cannot silently
-    leave one out. Inter-token latency is stored as the sum of the gaps;
-    ``finalize_request_metrics`` later divides it by the output token count.
+    leave one out. Inter-token latency is stored as the sum of the gaps, a
+    placeholder that ``finalize_request_metrics`` replaces with the final value.
     """
     return {
         common_metrics.ERROR_CODE: error_code,

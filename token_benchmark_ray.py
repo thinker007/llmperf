@@ -40,18 +40,28 @@ def finalize_request_metrics(
     client-reported ``request_metrics`` dict plus the raw generated text into the
     same final shape (recounted output tokens, inter-token latency, total tokens,
     throughput). Sharing this implementation keeps the two call sites from ever
-    dividing inter-token latency by a different token count.
+    computing inter-token latency from a different token count.
+
+    Inter-token latency is ``(E2E - TTFT) / (visible tokens - 1)``, or 0 with at
+    most one visible token. A non-streaming client reports a negative TTFT
+    because it cannot measure it; its latency stays the mean over all tokens.
     """
     num_output_tokens = get_token_length(gen_text)
-    if num_output_tokens:
-        request_metrics[common_metrics.INTER_TOKEN_LAT] /= num_output_tokens
+    ttft = request_metrics[common_metrics.TTFT]
+    e2e_lat = request_metrics[common_metrics.E2E_LAT]
+    if ttft < 0:
+        request_metrics[common_metrics.INTER_TOKEN_LAT] /= max(num_output_tokens, 1)
+    elif num_output_tokens > 1:
+        # A request that failed mid-stream has a TTFT but E2E=0.
+        request_metrics[common_metrics.INTER_TOKEN_LAT] = max(e2e_lat - ttft, 0) / (
+            num_output_tokens - 1
+        )
     else:
         request_metrics[common_metrics.INTER_TOKEN_LAT] = 0
     request_metrics[common_metrics.NUM_OUTPUT_TOKENS] = num_output_tokens
     request_metrics[common_metrics.NUM_TOTAL_TOKENS] = (
         request_metrics[common_metrics.NUM_INPUT_TOKENS] + num_output_tokens
     )
-    e2e_lat = request_metrics[common_metrics.E2E_LAT]
     request_metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = (
         num_output_tokens / e2e_lat if e2e_lat else 0
     )
