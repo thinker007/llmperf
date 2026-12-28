@@ -39,6 +39,8 @@ CI（`.github/workflows/ci.yml`）在 push 和 PR 时于 Python 3.8 / 3.9 / 3.10
 
 没有错误码且没有可见文本的响应记为 `empty_response` 错误：计入错误率，不进延迟分位数（与 benchmark 一致）。已有错误码的失败请求不被覆盖；失败但拿不到错误码时（请求没拿到响应、流内错误为 `"code": null`）记 `-1`。由 `test_ray_client_metrics.py` 覆盖。
 
+没收到结束标记的流记 `truncated_stream`（优先于 `empty_response`）。成功路径的假 SSE 流必须带结束标记（`data: [DONE]` / `message_stop`）。
+
 ## 异步测试约定
 
 仓库**未安装** `pytest-asyncio`，也未配置 `asyncio_mode`。异步代码（`benchmark/runner.py`）的测试一律用 `asyncio.run(...)` 在普通同步 `def test_...()` 内驱动（零新增依赖）。见 `test_benchmark_runner.py` 顶部的 `_make_acompletion` / `_chunk` 假流构造器。

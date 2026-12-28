@@ -231,7 +231,7 @@ def test_http_delivered_reasoning_is_visible(monkeypatch):
 
 
 def test_http_empty_response_reports_server_output_tokens(monkeypatch):
-    result = _run_http(monkeypatch, [_usage_frame(100, 100)])
+    result = _run_http(monkeypatch, [_usage_frame(100, 100), b"data: [DONE]"])
     assert result[cm.ERROR_CODE] == "empty_response"
     assert "server output tokens: 100" in result[cm.ERROR_MSG]
 
@@ -246,3 +246,21 @@ def test_http_in_stream_error_marks_request_failed(monkeypatch, code, expected):
 
         assert result[cm.ERROR_CODE] == expected
         assert result[cm.ERROR_MSG] == "Overloaded"
+
+
+# ---- 截断流：没收到结束标记 ----
+
+
+@pytest.mark.parametrize("content", [["Hello", " world"], []])
+def test_http_stream_without_done_is_truncated(monkeypatch, content):
+    result = _run_http(monkeypatch, _sse(*content)[:-1])
+
+    assert result[cm.ERROR_CODE] == "truncated_stream"
+    assert result[cm.ERROR_MSG]
+
+
+def test_http_in_stream_error_without_done_keeps_its_code(monkeypatch):
+    frame = b'data: {"error":{"message":"Overloaded","code":529}}'
+    result = _run_http(monkeypatch, [frame])
+
+    assert result[cm.ERROR_CODE] == "529"

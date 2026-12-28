@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 from llmperf import common_metrics as cm
 from llmperf.token_accounting import (
     ServerUsage,
-    classify_empty_response,
+    classify_response,
     resolve_token_counts,
     server_visible_tokens,
 )
@@ -25,13 +25,15 @@ def build_record(
     reasoning_delivered: bool = False,
     error_code: Optional[str] = None,
     error_msg: str = "",
+    truncated: bool = False,
 ) -> Dict[str, Any]:
     """装配一条请求记录。
 
-    无错误码且没有可见文本的请求记为 ``empty_response``；已有错误码不覆盖。
+    错误判定见 ``token_accounting.classify_response``（``truncated_stream`` /
+    ``empty_response``；已有错误码不覆盖）。
     """
-    error_code, error_msg = classify_empty_response(
-        error_code, error_msg, generated_text, usage
+    error_code, error_msg = classify_response(
+        error_code, error_msg, generated_text, usage, truncated
     )
     counts = resolve_token_counts(
         None if usage is None else usage.output_tokens,

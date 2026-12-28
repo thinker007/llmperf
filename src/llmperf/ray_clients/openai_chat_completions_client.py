@@ -42,6 +42,7 @@ class OpenAIChatCompletionsClient(LLMClient):
         total_request_time = 0
         usage = None
         reasoning_delivered = False
+        completed = False
 
         error_code = None
 
@@ -79,6 +80,7 @@ class OpenAIChatCompletionsClient(LLMClient):
                     stem = "data: "
                     chunk = chunk[len(stem) :]
                     if chunk == b"[DONE]":
+                        completed = True
                         continue
                     tokens_received += 1
                     data = json.loads(chunk)
@@ -142,6 +144,7 @@ class OpenAIChatCompletionsClient(LLMClient):
             generated_text=generated_text,
             usage=usage,
             reasoning_delivered=reasoning_delivered,
+            truncated=not completed,
         )
 
         return metrics, generated_text, request_config

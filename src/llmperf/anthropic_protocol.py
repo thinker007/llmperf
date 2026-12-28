@@ -110,6 +110,11 @@ def extract_usage(data: Dict[str, Any]) -> Optional[ServerUsage]:
     return parse_anthropic_usage(data.get("usage"))
 
 
+def is_message_stop(data: Dict[str, Any]) -> bool:
+    """True for the event that marks a complete stream."""
+    return data.get("type") == "message_stop"
+
+
 def extract_error(data: Dict[str, Any]) -> Optional[Tuple[str, str]]:
     """``(type, message)`` of an in-stream ``error`` event, else None."""
     if data.get("type") != "error":

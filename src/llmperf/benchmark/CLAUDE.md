@@ -98,7 +98,7 @@ def _build_body(config, prompt_text, sampled_max_tokens) -> Dict[str, Any]  # �
 def build_record(*, num_input_tokens, ttft=0.0, e2e=0.0, generated_text="", local_tokens=0,
                  usage=None, reasoning_delivered=False, error_code=None, error_msg="") -> Dict[str, Any]
 ```
-- 计数与 `empty_response` 规则来自 `../token_accounting.py`，与 Ray 路线同一份。
+- 计数与错误判定规则来自 `../token_accounting.py`，与 Ray 路线同一份。
 
 ### `http_client.py`（HTTP 直连模式，2026-07-22 新增）
 ```python
@@ -115,6 +115,7 @@ def single_request_sync(model, api_base, api_key_env, num_input_tokens, request_
 - **`_single_request` 绝不让异常逃逸（A2 硬化）**：流式采集骨架照搬 `ray_clients/litellm_client.py:61-103`（只把同步 `for` 换成 `async for`），整个请求生命周期包在 `try/except Exception as e` 内，`num_output_tokens`/`token_counter` 计费也移进 `try`——任何环节抛错都被就地转成一条带 `error_code`/`error_msg` 的 result dict 返回，**不会**冒泡到 worker 协程把整个池带崩。
 - **错误码从异常真实提取，且保留 `status_code == 0`（A4 硬化）**：`sc = getattr(e, "status_code", None); error_code = "unknown" if sc is None else str(sc)`。原代码写的是 `sc or "unknown"`，会把合法的 `status_code == 0` 误吞成 `"unknown"`——已修正为只在 `None` 时才落 `"unknown"`。
 - **空流判为失败（A3 硬化，语义变更）**：请求成功返回但 `generated_text == ""`（模型没吐任何 token）时，`error_code` 置为 `"empty_response"`。此前这类请求被计为成功、污染分位数统计。`metrics.summarize` 因此会把它计入 `number_errors` / `error_code_frequency`。
+- **截断流判为失败（语义变更）**：流没收到结束标记且无其他错误时记 `"truncated_stream"`（优先于 `empty_response`）。直连看 `_Protocol.is_end`；litellm 路径看 `litellm_compat.stream_was_truncated()`，限制见 `docs/benchmark.md`。
 - **`reasoning_content` 与 `content` 都计入（A1 硬化）**：推理模型的思维链与正文都进 `generated_text` 和 TTFT 判定——对应仓库历史上 `80a6566` 修的"流式下没提取 reasoning_content 导致 TTFT 算错"那个坑。本轮把这段抽成纯函数 `extract_content(delta)`（内部 `_get` 兼容 delta 是 dict 还是 pydantic 对象两种形态），既做对又可脱离网络直接单测四种 delta 形态。
 
 ### `/v1/messages` 直连（issue #10）
@@ -171,6 +172,8 @@ run_benchmark(config) -> (results: List[Dict], wall_clock_s: float)
 - **并发模型**：旧版"派发一批 N 个再一起等"（历史上因此产生过 #59 并发数塌陷 bug）；本模块钉死用 worker-pool，在途请求数稳定等于 N。
 
 **错误分类（2026-07-15 硬化后）**：单请求 `error_code` 取值口径——异常路径取 `str(e.status_code)`（含合法的 `"0"`，仅 `None` 时落 `"unknown"`，A4）；成功返回但零 token 的空流落 `"empty_response"`（A3，语义变更：此前计为成功）。这两类都会被 `summarize` 计入 `number_errors` / `error_code_frequency`。
+
+没收到结束标记的流另记 `"truncated_stream"`，同样计入错误。
 
 HTTP 直连的 OpenAI 流内 `{"error": ...}` 帧记为失败：`error_code` 取帧里的 `code`（null 记 `"-1"`），不论此前是否已收到内容。
 

@@ -923,3 +923,11 @@ def test_litellm_skips_opening_usage_of_truncated_stream(monkeypatch):
     record, _ = _run_litellm(monkeypatch, frames)
     assert record[cm.TOKEN_SOURCE] == "local_estimate"
     assert record[cm.NUM_OUTPUT_TOKENS] == 3
+
+
+@pytest.mark.parametrize("frames", [_TEXT_FRAMES[:-1], []])
+def test_litellm_stream_without_finish_reason_is_truncated(monkeypatch, frames):
+    # litellm 会给这种流补一个 finish_reason="stop"，不能据此当成功。
+    record, _ = _run_litellm(monkeypatch, frames)
+
+    assert record[cm.ERROR_CODE] == "truncated_stream"

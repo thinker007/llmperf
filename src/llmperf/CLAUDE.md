@@ -72,7 +72,7 @@ def construct_clients(llm_api, num_clients):
 ### `token_accounting.py`（两条路线共用，不得引入 Ray）
 - `ServerUsage` / `parse_openai_usage()` / `parse_anthropic_usage()`：读取服务端用量（后者只用于 `message_delta`）；`with_include_usage()`：给请求体加 `stream_options.include_usage`（`"stream_options": null` 去掉该字段）。
 - `server_visible_tokens()`：推理内容已下发则可见数 = 输出数（原生 Anthropic 例外：下发的通常是摘要，返回 `None` 走本地估算，由 `ServerUsage.reasoning_is_summary` 标记）；未下发则减去推理数；没有推理明细（或明细大于输出数）返回 `None`，即 ITL 改用本地估算。
-- `classify_empty_response()`：无错误码且无可见文本记为 `empty_response`（两条路线共用）。
+- `classify_response()`：已有错误码保留；否则截断流记 `truncated_stream`，完整但无可见文本记 `empty_response`（两条路线共用）。
 - `resolve_token_counts()`：服务端用量优先，缺失时（含“有文本却报 0”）退回本地估算，并给出来源。
 - `count_text_tokens()`：Ray 路线对**生成文本**的本地估算，不含特殊 token（Llama 分词器默认加 BOS，空串会算成 1）。prompt 采样长度不走它，保持原口径。
 - `usage_from_litellm_chunks()`：从 LiteLLM 流的原始 `chunks` 取服务端用量，跳过首块占位。

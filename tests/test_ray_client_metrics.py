@@ -106,6 +106,7 @@ def run_client(
         monkeypatch.setenv("OPENAI_API_BASE", "http://fake/v1")
         monkeypatch.setenv("OPENAI_API_KEY", "k")
         lines = _sse(*[{"choices": [{"delta": {"content": t}}]} for t in texts])
+        lines.append(b"data: [DONE]")
         _fake_post(monkeypatch, module, _Response(status, lines))
     elif name == "anthropic":
         module, cls = anthropic_messages_client, "AnthropicMessagesClient"
@@ -117,7 +118,8 @@ def run_client(
                     "delta": {"type": "text_delta", "text": t},
                 }
                 for t in texts
-            ]
+            ],
+            {"type": "message_stop"},
         )
         _fake_post(monkeypatch, module, _Response(status, lines))
     elif name == "litellm":
@@ -276,7 +278,7 @@ def run_openai(monkeypatch, events, sampling_params=None):
 
     def post(*args, **kwargs):
         sent.update(kwargs["json"])
-        return _Response(200, _sse(*events))
+        return _Response(200, _sse(*events) + [b"data: [DONE]"])
 
     metrics, text = run_client(
         "openai", False, monkeypatch, post=post, sampling_params=sampling_params
@@ -542,6 +544,7 @@ def test_anthropic_without_closing_usage_falls_back_to_local_estimate(monkeypatc
     """message_start's output_tokens is only an opening placeholder."""
     final = run_anthropic(monkeypatch, _anthropic_events(None))
 
+    assert final[cm.ERROR_CODE] == "truncated_stream"
     assert final[cm.TOKEN_SOURCE] == "local_estimate"
     assert final[cm.NUM_OUTPUT_TOKENS] == 2
 
@@ -559,8 +562,11 @@ def test_anthropic_empty_response_reports_server_output_tokens(monkeypatch):
 # fills in its own token estimate when the provider reports none.
 
 
-def _litellm_over(monkeypatch, model, events):
-    """Run the LiteLLM client with the provider answering ``events``."""
+def _litellm_over(monkeypatch, model, events, done=False):
+    """Run the LiteLLM client with the provider answering ``events``.
+
+    ``done`` appends the OpenAI end marker.
+    """
     import httpx
     import litellm
     import openai
@@ -574,7 +580,7 @@ def _litellm_over(monkeypatch, model, events):
             else "data: %s\n\n" % json.dumps(e)
         )
         for e in events
-    )
+    ) + ("data: [DONE]\n\n" if done else "")
 
     def handler(request):
         sent.update(json.loads(request.content))
@@ -642,19 +648,19 @@ def test_litellm_own_estimate_is_not_server_usage(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "usage, source, output_tokens",
+    "usage, source, output_tokens, error",
     [
-        (_anthropic_usage(100), "server", 100),
+        (_anthropic_usage(100), "server", 100, None),
         # cut off before message_delta: only the opening placeholder arrived
-        (None, "local_estimate", 2),
+        (None, "local_estimate", 2, "truncated_stream"),
     ],
 )
-def test_litellm_anthropic_usage(usage, source, output_tokens, monkeypatch):
+def test_litellm_anthropic_usage(usage, source, output_tokens, error, monkeypatch):
     final, _ = _litellm_over(
         monkeypatch, "anthropic/claude-sonnet-4-5", _anthropic_events(usage)
     )
 
-    assert not final[cm.ERROR_CODE]
+    assert final[cm.ERROR_CODE] == error
     assert final[cm.TOKEN_SOURCE] == source
     assert final[cm.NUM_OUTPUT_TOKENS] == output_tokens
 
@@ -674,3 +680,60 @@ def test_local_count_excludes_special_tokens(name, texts, expected, monkeypatch)
     metrics, _ = run_client(name, False, monkeypatch, texts=texts)
 
     assert metrics[cm.NUM_OUTPUT_TOKENS] == expected
+
+
+# Streams cut off before their end marker.
+
+_OPENAI_TEXT = {"choices": [{"delta": {"content": "one two"}}]}
+_DONE = b"data: [DONE]"
+
+
+def _run_lines(name, monkeypatch, lines):
+    metrics, text = run_client(
+        name, False, monkeypatch, post=lambda *a, **k: _Response(200, lines)
+    )
+    return _finalize(metrics, text)
+
+
+@pytest.mark.parametrize(
+    "name, lines",
+    [
+        ("openai", _sse(_OPENAI_TEXT)),
+        ("openai", []),
+        ("anthropic", _sse(*_anthropic_events({"output_tokens": 2})[:-1])),
+        ("anthropic", []),
+    ],
+)
+def test_stream_without_end_marker_is_truncated(name, lines, monkeypatch):
+    final = _run_lines(name, monkeypatch, lines)
+
+    assert final[cm.ERROR_CODE] == "truncated_stream"
+    assert final[cm.ERROR_MSG]
+    assert metrics_summary([final], 0, 10)[cm.NUM_COMPLETED_REQUESTS] == 0
+
+
+@pytest.mark.parametrize(
+    "name, lines",
+    [
+        ("openai", _sse(_OPENAI_TEXT) + [_DONE]),
+        ("anthropic", _sse(*_anthropic_events({"output_tokens": 2}))),
+    ],
+)
+def test_stream_with_end_marker_succeeds(name, lines, monkeypatch):
+    assert not _run_lines(name, monkeypatch, lines)[cm.ERROR_CODE]
+
+
+def test_openai_in_stream_error_without_done_keeps_its_code(monkeypatch):
+    lines = _sse({"error": {"message": "overloaded", "code": 529}})
+
+    assert _run_lines("openai", monkeypatch, lines)[cm.ERROR_CODE] == 529
+
+
+@pytest.mark.parametrize("content", ["one two", ""])
+def test_litellm_openai_stream_without_finish_reason_is_truncated(content, monkeypatch):
+    # litellm makes up finish_reason="stop" for such a stream.
+    events = [_chunk(choices=[{"index": 0, "delta": {"content": content}}])]
+
+    final, _ = _litellm_over(monkeypatch, "openai/m", events, done=True)
+
+    assert final[cm.ERROR_CODE] == "truncated_stream"

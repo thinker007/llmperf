@@ -234,3 +234,14 @@ def test_benchmark_does_not_import_ray():
         universal_newlines=True,
     ).stdout
     assert out.strip().splitlines()[-1] == "False"
+
+
+@pytest.mark.parametrize("text", ["one two", ""])
+def test_stream_without_message_stop_is_truncated(monkeypatch, tmp_path, text):
+    # _stream 末尾 3 行是 message_stop 事件。
+    response = _FakeResponse(_stream(text=text, output_tokens=15)[:-3])
+
+    summary, records, _ = _run(monkeypatch, tmp_path, response)
+
+    assert summary[cm.ERROR_CODE_FREQ] == {"truncated_stream": 3}
+    assert summary[cm.NUM_COMPLETED_REQUESTS] == 0

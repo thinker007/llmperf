@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from litellm import acompletion, token_counter
 
-from llmperf.litellm_compat import akeep_reasoning_chunks
+from llmperf.litellm_compat import akeep_reasoning_chunks, stream_was_truncated
 from llmperf import anthropic_protocol
 from llmperf import common_metrics as cm
 from llmperf.benchmark import http_client
@@ -155,6 +155,7 @@ async def _single_request(
     local_tokens = 0
     usage = None
     reasoning_delivered = False
+    truncated = False
 
     try:
         # body 组装放进 try：非 dict 的 additional_sampling_params 会让 update 抛
@@ -181,6 +182,7 @@ async def _single_request(
         e2e = time.monotonic() - start
         local_tokens = token_counter(model=config.model, text=generated_text)
         usage = usage_from_litellm_chunks(getattr(response, "chunks", []))
+        truncated = stream_was_truncated(response)
     except Exception as e:  # 修正源码吞噬 bug：从 e 真实提取（spec §13）。
         error_msg = str(e)
         sc = getattr(e, "status_code", None)
@@ -195,6 +197,7 @@ async def _single_request(
         reasoning_delivered=reasoning_delivered,
         error_code=error_code,
         error_msg=error_msg,
+        truncated=truncated,
     )
 
 

@@ -10,6 +10,7 @@ from llmperf.anthropic_protocol import (
     extract_delta_text,
     extract_error,
     extract_usage,
+    is_message_stop,
     is_thinking_delta,
     parse_data_line,
     request_headers,
@@ -51,6 +52,7 @@ class AnthropicMessagesClient(LLMClient):
         total_request_time = 0
         usage = None
         reasoning_delivered = False
+        completed = False
 
         error_code = None
 
@@ -81,6 +83,7 @@ class AnthropicMessagesClient(LLMClient):
                         error_response_code, error_msg = error
                         raise RuntimeError(error_msg)
 
+                    completed = completed or is_message_stop(data)
                     usage = extract_usage(data) or usage
 
                     delta_text = extract_delta_text(data)
@@ -121,6 +124,7 @@ class AnthropicMessagesClient(LLMClient):
             generated_text=generated_text,
             usage=usage,
             reasoning_delivered=reasoning_delivered,
+            truncated=not completed,
         )
 
         return metrics, generated_text, request_config

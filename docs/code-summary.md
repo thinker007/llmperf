@@ -93,6 +93,7 @@ run_benchmark    ← 调度入口，闭环/开环二选一
 - **空 choices 守卫**（H3）：`include_usage` 末帧/心跳帧带空 `choices`，越过 `choices[0]` 会抛 `IndexError` 把已成功请求整条误判失败——`if not tok.choices: continue` 化解。
 - **错误码真实提取**：修正原 litellm_client 把 error_code 写死常量的"吞噬 bug"，从异常的 `status_code` 真实取值。
 - **空流判 empty_response**（A3 有意语义变更）：`generated_text==""` 记 `empty_response` 错误。
+- **截断流判 truncated_stream**：没有其他错误、流结束时没见到结束标记。规则在 `token_accounting.classify_response()`，优先于 `empty_response`。litellm 路径看 `received_finish_reason`（`litellm_compat.stream_was_truncated()`，仅 `openai`/`anthropic`）。
 - **单请求超时=剩余预算**（B2 有意语义变更）：`max(0, timeout - elapsed)`，而非每请求都给满超时。
 - **到点不 cancel 在途**：worker 到超时只是"停止取新任务"，不打断已发出的请求。
 - **开环 SCHED_DELAY**：调度延迟=拿到名额时刻−计划到达时刻，对所有已发射请求（含失败）记录，因为客户端排队与请求成败无关。
@@ -101,7 +102,7 @@ run_benchmark    ← 调度入口，闭环/开环二选一
 `--api-base` 设置后直连 OpenAI 兼容 `/chat/completions`；`--llm-api anthropic` 直连 `/v1/messages`（两种协议的差异收在 `_Protocol` 里，收发与计时共用）。
 - 纯函数 `parse_sse_line` / `extract_delta_text` 可单测；`single_request_sync` 是唯一含 I/O 入口，**自洽处理全部异常，绝不外抛**（与 runner 的 A2 契约一致）。
 - 故意保持**完全同步**：在 runner 分配的专属 `ThreadPoolExecutor` 里跑（尺寸对齐 `num_concurrent_requests`），不用 asyncio 默认 executor（其容量 `min(32, cpu+4)` 高并发下会成隐性瓶颈）。
-- 同样带空 choices 守卫和 empty_response 判定。
+- 同样带空 choices 守卫、empty_response 判定和截断流判定（`_Protocol.is_end`）。
 
 ### `metrics.py` — 聚合（纯函数，无网络）
 - `derive_request_metrics`：补单请求派生指标。**ITL = `(e2e-ttft)/(可见 token 数-1)`**，与 Ray 路线共用 `token_accounting.inter_token_latency()`；token 计数由 `benchmark/record.py::build_record()` 装配。
@@ -124,6 +125,7 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 | ITL | `(e2e - ttft) / (可见 token 数 - 1)`；非流式的 VertexAI 测不到 TTFT，仍为总耗时对输出 token 的均值 | `(e2e - ttft) / (可见 token 数 - 1)` |
 | 输出 Token 数 | OpenAI/Anthropic/LiteLLM 客户端以服务端用量为准（含推理），缺失时及 SageMaker/VertexAI 用固定 Llama 分词器估算（不含 BOS 等特殊 token）；来源记在 `output_token_source` | 服务端用量为准，缺失时 `litellm.token_counter`（随模型变）；来源同样记录 |
 | 空流（无可见文本） | 判 `empty_response` 错误（`assemble_metrics`，已有错误码不覆盖） | 判 `empty_response` 错误 |
+| 截断流（没收到结束标记） | OpenAI/Anthropic 客户端看结束标记，LiteLLM 客户端看结束原因，记 `truncated_stream`；SageMaker/VertexAI 不检测 | 直连看结束标记，litellm 看结束原因，记 `truncated_stream` |
 | prompt 随机性 | `random.seed(11111)` **可复现** | 未播种，逐次不同 |
 
 改任何"指标口径"前，先确认改的是哪条路线。**Ray 侧客户端回传的 ITL 只是占位值**（间隔之和），最终值由 `ray_clients/metrics_assembly.py` 的 `finalize_request_metrics()` 计算；压测主循环、收尾段与 `llm_correctness.py` 共用它，见 §10.2。

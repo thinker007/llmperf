@@ -16,7 +16,7 @@ llmperf/
 ├── src/llmperf/
 │   ├── models.py              # RequestConfig 数据模型（统一入参）
 │   ├── common_metrics.py      # 指标 key 常量（两路线共用）
-│   ├── token_accounting.py    # Token 计数、ITL、empty_response 规则（两路线共用）
+│   ├── token_accounting.py    # Token 计数、ITL、错误判定规则（两路线共用）
 │   ├── anthropic_protocol.py  # /v1/messages 协议解析（两路线共用）
 │   ├── ray_llm_client.py      # ★ LLMClient 抽象基类（全仓最重要的契约）
 │   ├── common.py              # ★ 客户端注册表 + 工厂（加厂商的落点）

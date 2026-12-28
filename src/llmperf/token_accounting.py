@@ -111,19 +111,25 @@ def server_visible_tokens(
     return usage.output_tokens - reasoning
 
 
-def classify_empty_response(
+def classify_response(
     error_code: Optional[Union[int, str]],
     error_msg: str,
     generated_text: str,
     usage: Optional[ServerUsage],
+    truncated: bool = False,
 ) -> Tuple[Optional[Union[int, str]], str]:
-    """``(error_code, error_msg)`` after applying the ``empty_response`` rule.
+    """``(error_code, error_msg)`` after judging how the response ended.
 
-    A request with no error code and no visible text is an ``empty_response``
-    error, so it stays out of the latency quantiles. An existing error code is
-    never overwritten.
+    An existing error code is never overwritten. Otherwise a ``truncated``
+    stream (it ended without its end marker) is a ``truncated_stream`` error,
+    and a complete response with no visible text is an ``empty_response``
+    error. Errors stay out of the latency quantiles.
     """
-    if error_code is not None or generated_text:
+    if error_code is not None:
+        return error_code, error_msg
+    if truncated:
+        return "truncated_stream", error_msg or "stream ended without its end marker"
+    if generated_text:
         return error_code, error_msg
     error_msg = error_msg or "response contained no visible text"
     if usage is not None:

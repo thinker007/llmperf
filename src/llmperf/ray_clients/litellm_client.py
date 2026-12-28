@@ -2,7 +2,10 @@ import time
 from typing import Any, Dict
 import ray
 
-from llmperf.litellm_compat import keep_reasoning_chunks
+from llmperf.litellm_compat import (
+    keep_reasoning_chunks,
+    stream_was_truncated,
+)
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import assemble_metrics
@@ -113,6 +116,7 @@ class LiteLLMClient(LLMClient):
             generated_text=generated_text,
             usage=usage_from_litellm_chunks(getattr(response, "chunks", [])),
             reasoning_delivered=reasoning_delivered,
+            truncated=stream_was_truncated(response),
         )
 
         return metrics, generated_text, request_config

@@ -17,7 +17,7 @@
 | **ITL** | 逐字延迟：token 之间的平均间隔 | `inter_token_latency_s` |
 | **E2E** | 端到端延迟：整条请求从发出到收完 | `end_to_end_latency_s` |
 | **吞吐** | 每秒产出 token 数 | `request_output_throughput_token_per_s` |
-| **错误率** | 失败请求占比（没有任何可见文本的响应记为 `empty_response`，也算失败，不进延迟分位数） | `error_rate` |
+| **错误率** | 失败请求占比（没有任何可见文本的响应记为 `empty_response`，也算失败，不进延迟分位数；没收到结束标记的截断流记为 `truncated_stream`，同样处理） | `error_rate` |
 
 Ray 路线的 `openai`、`anthropic`、`litellm` 客户端与 `benchmark`（litellm / HTTP 直连）读取服务端用量（OpenAI 兼容请求默认带 `stream_options.include_usage`），输出 Token 数和吞吐以它为准；缺失时退回本地估算，每个请求的 `output_token_source` 记录来源。网关不接受该字段时传 `--additional-sampling-params '{"stream_options": null}'`（benchmark 的 litellm 方式细节见 [benchmark.md](./benchmark.md)）。
 

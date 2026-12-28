@@ -1,7 +1,7 @@
 """HTTP 直连模式：绕开 litellm，直接发流式请求。
 
 支持 OpenAI 兼容 `/chat/completions`（默认）与 Anthropic `/v1/messages`；
-两者只在 _Protocol 描述的四处不同，收发与计时共用 single_request_sync。
+两者只在 _Protocol 描述的五处不同，收发与计时共用 single_request_sync。
 
 纯函数（parse_sse_line/extract_delta_text）可直接单测，不连网络；
 single_request_sync 是唯一含 I/O 的入口，自洽处理全部异常——任何环节
@@ -35,6 +35,14 @@ def parse_sse_line(raw_line: bytes) -> Optional[Dict[str, Any]]:
     if payload == b"[DONE]":
         return None
     return json.loads(payload)
+
+
+def _is_openai_end(raw_line: bytes, data: Optional[Dict[str, Any]]) -> bool:
+    return raw_line.strip() == b"data: [DONE]"
+
+
+def _is_anthropic_end(raw_line: bytes, data: Optional[Dict[str, Any]]) -> bool:
+    return data is not None and anthropic_protocol.is_message_stop(data)
 
 
 def extract_delta_text(data: Dict[str, Any]) -> Optional[str]:
@@ -130,15 +138,24 @@ class _Protocol(NamedTuple):
     headers: Callable[[str], Dict[str, str]]
     parse_line: Callable[[bytes], Optional[Dict[str, Any]]]
     read_event: Callable[[Dict[str, Any]], _Event]
+    # 该行是否为流的结束标记（没等到即截断流）。
+    is_end: Callable[[bytes, Optional[Dict[str, Any]]], bool]
 
 
 _PROTOCOLS = {
-    "openai": _Protocol(_build_url, _build_headers, parse_sse_line, _read_openai_event),
+    "openai": _Protocol(
+        _build_url,
+        _build_headers,
+        parse_sse_line,
+        _read_openai_event,
+        _is_openai_end,
+    ),
     "anthropic": _Protocol(
         anthropic_protocol.messages_url,
         _build_anthropic_headers,
         anthropic_protocol.parse_data_line,
         _read_anthropic_event,
+        _is_anthropic_end,
     ),
 }
 
@@ -169,6 +186,7 @@ def single_request_sync(
     local_tokens = 0
     usage = None
     reasoning_delivered = False
+    completed = False
     start = time.monotonic()
 
     try:
@@ -185,6 +203,7 @@ def single_request_sync(
                 response.raise_for_status()
             for raw_line in response.iter_lines(chunk_size=None):
                 data = protocol.parse_line(raw_line)
+                completed = completed or protocol.is_end(raw_line, data)
                 if data is None:
                     continue
                 piece, is_reasoning, event_usage = protocol.read_event(data)
@@ -212,4 +231,5 @@ def single_request_sync(
         reasoning_delivered=reasoning_delivered,
         error_code=error_code,
         error_msg=error_msg,
+        truncated=not completed,
     )

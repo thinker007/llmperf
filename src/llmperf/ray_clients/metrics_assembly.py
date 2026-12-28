@@ -11,7 +11,7 @@ from llmperf.token_accounting import (
     ServerUsage,
     TOKEN_SOURCE_LOCAL,
     TOKEN_SOURCE_SERVER,
-    classify_empty_response,
+    classify_response,
     inter_token_latency,
     resolve_token_counts,
     server_visible_tokens,
@@ -30,10 +30,11 @@ def assemble_metrics(
     generated_text: str,
     usage: Optional[ServerUsage] = None,
     reasoning_delivered: bool = False,
+    truncated: bool = False,
 ) -> Dict[str, Any]:
     """Build the metrics dict that every Ray client returns for one request.
 
-    All arguments are keyword-only and, apart from the two below, required, so a
+    All arguments are keyword-only and, apart from the three below, required, so a
     client cannot silently leave one out. Inter-token latency is stored as the
     sum of the gaps, a placeholder that ``finalize_request_metrics`` replaces
     with the final value.
@@ -42,10 +43,11 @@ def assemble_metrics(
     Without ``usage`` the output token count is a placeholder (``tokens_received``)
     that ``finalize_request_metrics`` replaces with the local estimate.
 
-    The ``empty_response`` rule is ``token_accounting.classify_empty_response``.
+    Clients that can tell that a stream was cut off pass ``truncated``. The error
+    rules are ``token_accounting.classify_response``.
     """
-    error_code, error_msg = classify_empty_response(
-        error_code, error_msg, generated_text, usage
+    error_code, error_msg = classify_response(
+        error_code, error_msg, generated_text, usage, truncated
     )
     output_tokens = tokens_received if usage is None else usage.output_tokens
     return {
