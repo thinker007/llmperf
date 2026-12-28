@@ -454,6 +454,16 @@ print(result)
 
 ```
 
+# Environment variables passed to Ray
+
+`token_benchmark_ray.py` and `llm_correctness.py` pass only the variables the selected `--llm-api` needs (for example `OPENAI_*` for `openai`), plus proxy and CA certificate settings, to Ray's `runtime_env`. To pass others, for example to workers on a remote cluster, list their names:
+
+```bash
+export LLMPERF_RAY_ENV=MY_VAR,OTHER_VAR
+```
+
+A Ray cluster started locally by the script still inherits the shell environment.
+
 # Implementing New LLM Clients
 
 To implement a new LLM client, you need to implement the base class `llmperf.ray_llm_client.LLMClient` and decorate it as a ray actor.
