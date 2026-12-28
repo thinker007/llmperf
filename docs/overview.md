@@ -1,7 +1,7 @@
 # llmperf 使用者速览
 
 > 面向「拿来用」的人：llmperf 能测什么、两条压测路线怎么选、命令怎么敲、输出怎么读。
-> 不讲内部实现（那部分见 `docs/code-summary.md`）。生成：2026-07-24，核对：2026-07-25。
+> 不讲内部实现（那部分见 `docs/code-summary.md`）。生成：2026-07-24，最近核对：2026-12-28。
 
 ---
 
@@ -183,7 +183,7 @@ python -m llmperf.benchmark --model claude-sonnet-5-6 --llm-api anthropic
 
 1. **别跨路线对比数字**。Ray 与 benchmark 的 token 计数口径、prompt 随机性都不同（细节见 `docs/code-summary.md` §6）。同一维度只在同一路线内比。
 2. **`--mean-output-tokens` 不是「保证输出这么多」**，它是 `max_tokens` 上限，模型可能提前停。
-3. **环境依赖有坑**（2026-07-25 复核）：当前 `.venv` 是 `pydantic 2.4.2 + litellm 1.73.6`，二者不兼容会导致 `import litellm` 失败、benchmark 路线跑不起来。修法二选一：`pip install 'pydantic>=2.5,<3'` 或 `pip install 'litellm==1.61.13'`。Ray 路线的原生 Anthropic/OpenAI 客户端不吃这条依赖。
+3. **`litellm` 与 `pydantic` 版本要配套**（2026-12-28 复核）：当前 `.venv` 是 `pydantic 2.4.2 + litellm 1.61.13`，测试全绿（259 例）。若误升级到较新的 `litellm`（如 1.73.x）而 `pydantic` 仍是 2.4.x，`import litellm` 会失败、benchmark 路线跑不起来；修法二选一：`pip install 'pydantic>=2.5,<3'` 或 `pip install 'litellm==1.61.13'`。Ray 路线的原生 Anthropic/OpenAI 客户端不吃这条依赖。
 
 ---
 
