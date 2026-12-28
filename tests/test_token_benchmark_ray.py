@@ -29,8 +29,10 @@ from llmperf import common_metrics as cm
 
 
 class _FakeTok:
-    def encode(self, text):
-        return list(text)
+    def encode(self, text, add_special_tokens=True):
+        # Llama 分词器默认在开头加 BOS。
+        bos = ["<s>"] if add_special_tokens else []
+        return bos + list(text)
 
 
 class _FakeTokCls:
@@ -161,9 +163,9 @@ def test_main_loop_itl_uses_recomputed_token_count_not_stale_client_count(monkey
 
     assert len(individual) == 1
     # "hello world" 经假分词器（1 字符 = 1 token）重算为 11 个 token，而不是
-    # 客户端回传的陈旧值 5。ITL 必须用重算值 11 做除数，不是陈旧值 5。
+    # 客户端回传的陈旧值 5。ITL = (E2E - TTFT) / (11 - 1)，不能用陈旧值 5。
     assert individual[0][cm.NUM_OUTPUT_TOKENS] == 11
-    assert individual[0][cm.INTER_TOKEN_LAT] == pytest.approx(2.2 / 11)
+    assert individual[0][cm.INTER_TOKEN_LAT] == pytest.approx((1.0 - 0.5) / (11 - 1))
 
 
 def test_results_banner_has_no_invalid_escape_sequence(monkeypatch, capsys):

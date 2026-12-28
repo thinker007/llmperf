@@ -8,7 +8,8 @@ import requests
 
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
-from llmperf import common_metrics
+from llmperf.ray_clients.metrics_assembly import assemble_metrics
+from llmperf.token_accounting import parse_openai_usage, with_include_usage
 
 
 @ray.remote
@@ -28,25 +29,22 @@ class OpenAIChatCompletionsClient(LLMClient):
             "model": model,
             "messages": message,
             "stream": True,
-            # "stream_options": {
-            #        "include_usage": True
-            #    }
         }
         sampling_params = request_config.sampling_params
         body.update(sampling_params or {})
+        with_include_usage(body)
         time_to_next_token = []
         tokens_received = 0
         ttft = 0
         error_response_code = -1
         generated_text = ""
         error_msg = ""
-        output_throughput = 0
         total_request_time = 0
+        usage = None
+        reasoning_delivered = False
+        completed = False
 
-        metrics = {}
-
-        metrics[common_metrics.ERROR_CODE] = None
-        metrics[common_metrics.ERROR_MSG] = ""
+        error_code = None
 
         start_time = time.monotonic()
         most_recent_received_token_time = time.monotonic()
@@ -82,6 +80,7 @@ class OpenAIChatCompletionsClient(LLMClient):
                     stem = "data: "
                     chunk = chunk[len(stem) :]
                     if chunk == b"[DONE]":
+                        completed = True
                         continue
                     tokens_received += 1
                     data = json.loads(chunk)
@@ -90,6 +89,8 @@ class OpenAIChatCompletionsClient(LLMClient):
                         error_msg = data["error"]["message"]
                         error_response_code = data["error"]["code"]
                         raise RuntimeError(data["error"]["message"])
+                    # The usage chunk has empty choices, so read it first.
+                    usage = parse_openai_usage(data.get("usage")) or usage
                     # Check if 'choices' exists
                     if "choices" not in data:
                         continue
@@ -111,6 +112,7 @@ class OpenAIChatCompletionsClient(LLMClient):
                                 time.monotonic() - most_recent_received_token_time
                             )
                         if delta.get("reasoning_content", None):
+                            reasoning_delivered = True
                             generated_text += delta["reasoning_content"]
                         else:
                             generated_text += delta["content"]
@@ -119,11 +121,10 @@ class OpenAIChatCompletionsClient(LLMClient):
                         most_recent_received_token_time = time.monotonic()
 
             total_request_time = time.monotonic() - start_time
-            output_throughput = tokens_received / total_request_time
 
         except Exception as e:
-            metrics[common_metrics.ERROR_MSG] = error_msg
-            metrics[common_metrics.ERROR_CODE] = error_response_code
+            # 流内错误可能带 "code": null；留 None 会被判成 empty_response。
+            error_code = -1 if error_response_code is None else error_response_code
             tokens_received = 1
             print("-------------body-------------")
             print(body)
@@ -132,14 +133,18 @@ class OpenAIChatCompletionsClient(LLMClient):
             print(error_response_code)
             print(error_msg)
 
-        metrics[common_metrics.INTER_TOKEN_LAT] = sum(
-            time_to_next_token
-        )  # This should be same as metrics[common_metrics.E2E_LAT]. Leave it here for now
-        metrics[common_metrics.TTFT] = ttft
-        metrics[common_metrics.E2E_LAT] = total_request_time
-        metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = output_throughput
-        metrics[common_metrics.NUM_TOTAL_TOKENS] = tokens_received + prompt_len
-        metrics[common_metrics.NUM_OUTPUT_TOKENS] = tokens_received
-        metrics[common_metrics.NUM_INPUT_TOKENS] = prompt_len
+        metrics = assemble_metrics(
+            time_to_next_token=time_to_next_token,
+            ttft=ttft,
+            total_request_time=total_request_time,
+            tokens_received=tokens_received,
+            prompt_len=prompt_len,
+            error_code=error_code,
+            error_msg=error_msg,
+            generated_text=generated_text,
+            usage=usage,
+            reasoning_delivered=reasoning_delivered,
+            truncated=not completed,
+        )
 
         return metrics, generated_text, request_config

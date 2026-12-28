@@ -19,9 +19,12 @@ from llmperf.common import (
     resolve_llm_api,
 )
 from llmperf.models import RequestConfig
+from llmperf.ray_clients.metrics_assembly import finalize_request_metrics
 from llmperf.requests_launcher import RequestsLauncher
+from llmperf.token_accounting import count_text_tokens
 from llmperf.utils import (
     LLMPerfResults,
+    _get_default_tokenizer,
 )
 
 MAX_RANDOM_NUMBER = 10000
@@ -62,8 +65,8 @@ def llm_correctness(
     num_mismatched_requests = 0
     num_completed_requests = 0
 
-    sampling_params = {"temperature": 0.0}
-    sampling_params.update(additional_sampling_params)
+    # No default temperature: some models reject anything but their own default.
+    sampling_params = dict(additional_sampling_params)
     completed_requests = []
     iter = 0
     pbar = tqdm(total=max_num_completed_requests)
@@ -101,6 +104,11 @@ def llm_correctness(
     print("Mismatched and errored requests.")
     for out in completed_requests:
         metrics, generated_text, completed_request_config = out
+        finalize_request_metrics(
+            metrics,
+            generated_text,
+            lambda text: count_text_tokens(_get_default_tokenizer(), text),
+        )
 
         raw_results.append(
             {

@@ -45,6 +45,8 @@ from the Ray version above.
 - The results may not correlate with users’ workloads.
 
 ### OpenAI Compatible APIs
+The `openai`, `anthropic` and `litellm` clients and both `benchmark` backends count output tokens from server usage (OpenAI-compatible requests ask for it with `stream_options.include_usage`), falling back to a local tokenizer when it is missing (`output_token_source` in each result says which). For a gateway that rejects the field, pass `--additional-sampling-params '{"stream_options": null}'`.
+
 ```bash
 export OPENAI_API_KEY=secret_abcdefg
 export OPENAI_API_BASE="https://api.endpoints.anyscale.com/v1"
@@ -72,6 +74,7 @@ latency measurements reflect the endpoint itself. It also handles reasoning
 models (`thinking_delta` blocks count toward TTFT). Point `ANTHROPIC_API_BASE`
 at any `/v1/messages`-compatible endpoint (default `https://api.anthropic.com`).
 To benchmark via LiteLLM instead, use `--llm-api litellm --model anthropic/<model>`.
+`python -m llmperf.benchmark --llm-api anthropic` streams against the same endpoint without Ray (see [docs/benchmark.md](docs/benchmark.md)).
 
 `--llm-api` takes `openai` (`/v1/chat/completions`) or `anthropic` (native
 `/v1/messages`); an explicit value always wins. When it is omitted, the protocol
@@ -336,9 +339,11 @@ python llm_correctness.py \
 
 `llm_correctness.py` resolves `--llm-api` exactly like `token_benchmark_ray.py`
 (explicit value wins; otherwise only `ANTHROPIC_API_KEY` set -> `anthropic`,
-else `openai`). The correctness test sends `temperature: 0.0` by default; models
-that only accept `temperature=1` (e.g. with adaptive thinking) return 400, so
-override it:
+else `openai`). The correctness test sends no `temperature` by default, so the
+model uses its own default and results (mismatch rate) may vary between runs.
+To pin it, pass it yourself, e.g.
+`--additional-sampling-params '{"temperature": 0.0}'` (some models reject
+non-default values with a 400).
 
 ```bash
 export ANTHROPIC_API_KEY=secret_abcdefg
@@ -346,8 +351,7 @@ export ANTHROPIC_API_KEY=secret_abcdefg
 python llm_correctness.py \
 --model "claude-sonnet-5-5" \
 --max-num-completed-requests 2 \
---num-concurrent-requests 1 \
---additional-sampling-params '{"temperature": 1}'
+--num-concurrent-requests 1
 ```
 
 see `python llm_correctness.py --help` for more details on the arguments.

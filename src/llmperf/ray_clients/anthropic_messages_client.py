@@ -1,77 +1,24 @@
-import json
 import os
 import time
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict
 
 import ray
 import requests
 
+from llmperf.anthropic_protocol import (
+    DEFAULT_MAX_TOKENS,
+    extract_delta_text,
+    extract_error,
+    extract_usage,
+    is_message_stop,
+    is_thinking_delta,
+    parse_data_line,
+    request_headers,
+    resolve_endpoint,
+)
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
-from llmperf import common_metrics
-
-# Anthropic requires max_tokens; fall back to this when the caller omits it.
-DEFAULT_MAX_TOKENS = 512
-DEFAULT_API_BASE = "https://api.anthropic.com"
-
-
-def resolve_endpoint(env: Mapping[str, str]) -> Tuple[str, str]:
-    """Return ``(messages_url, api_key)`` from the environment.
-
-    ``ANTHROPIC_API_BASE``/``ANTHROPIC_API_KEY`` win. Without them, fall back
-    to ``OPENAI_API_BASE``/``OPENAI_API_KEY`` so a gateway that speaks both
-    protocols needs no extra variables; a trailing ``/v1`` on that base is
-    dropped to avoid ``/v1/v1/messages``.
-    """
-    if env.get("ANTHROPIC_API_KEY"):
-        base = env.get("ANTHROPIC_API_BASE") or DEFAULT_API_BASE
-        key = env["ANTHROPIC_API_KEY"]
-    elif env.get("OPENAI_API_KEY") and env.get("OPENAI_API_BASE"):
-        base = env["OPENAI_API_BASE"]
-        key = env["OPENAI_API_KEY"]
-    else:
-        raise ValueError(
-            "set ANTHROPIC_API_KEY (and optionally ANTHROPIC_API_BASE), "
-            "or OPENAI_API_BASE + OPENAI_API_KEY for a gateway that serves /v1/messages."
-        )
-    base = base.rstrip("/")
-    if base.endswith("/v1"):
-        base = base[: -len("/v1")]
-    return base + "/v1/messages", key
-
-
-def parse_data_line(chunk: bytes) -> Optional[Dict[str, Any]]:
-    """Extract the JSON payload from an Anthropic SSE line.
-
-    The Messages API interleaves ``event:`` lines, ``data:`` lines, ``: ping``
-    heartbeats and blank separators. Only ``data:`` lines carry JSON we care
-    about; everything else returns ``None``.
-    """
-    if not chunk:
-        return None
-    stem = b"data: "
-    if not chunk.startswith(stem):
-        return None
-    payload = chunk[len(stem) :]
-    return json.loads(payload)
-
-
-def extract_delta_text(data: Dict[str, Any]) -> Optional[str]:
-    """Return the incremental text from a ``content_block_delta`` event.
-
-    Handles both regular ``text_delta`` blocks and ``thinking_delta`` blocks
-    (reasoning models), mirroring the reasoning_content handling in the OpenAI
-    client so the first thinking token counts toward TTFT. Control frames
-    (message_start/stop, content_block_start/stop, message_delta) return None.
-    """
-    if data.get("type") != "content_block_delta":
-        return None
-    delta = data.get("delta", {})
-    if delta.get("type") == "text_delta":
-        return delta.get("text")
-    if delta.get("type") == "thinking_delta":
-        return delta.get("thinking")
-    return None
+from llmperf.ray_clients.metrics_assembly import assemble_metrics
 
 
 @ray.remote
@@ -102,24 +49,18 @@ class AnthropicMessagesClient(LLMClient):
         error_response_code = -1
         generated_text = ""
         error_msg = ""
-        output_throughput = 0
         total_request_time = 0
+        usage = None
+        reasoning_delivered = False
+        completed = False
 
-        metrics = {}
-
-        metrics[common_metrics.ERROR_CODE] = None
-        metrics[common_metrics.ERROR_MSG] = ""
+        error_code = None
 
         start_time = time.monotonic()
         most_recent_received_token_time = time.monotonic()
 
         address, key = resolve_endpoint(os.environ)
-        version = os.environ.get("ANTHROPIC_VERSION", "2023-06-01")
-        headers = {
-            "x-api-key": key,
-            "anthropic-version": version,
-            "content-type": "application/json",
-        }
+        headers = request_headers(key, os.environ)
         try:
             with requests.post(
                 address,
@@ -133,16 +74,17 @@ class AnthropicMessagesClient(LLMClient):
                     error_response_code = response.status_code
                     response.raise_for_status()
                 for chunk in response.iter_lines(chunk_size=None):
-                    chunk = chunk.strip()
                     data = parse_data_line(chunk)
                     if data is None:
                         continue
 
-                    if data.get("type") == "error":
-                        error = data.get("error", {})
-                        error_msg = error.get("message", "")
-                        error_response_code = error.get("type", "")
+                    error = extract_error(data)
+                    if error is not None:
+                        error_response_code, error_msg = error
                         raise RuntimeError(error_msg)
+
+                    completed = completed or is_message_stop(data)
+                    usage = extract_usage(data) or usage
 
                     delta_text = extract_delta_text(data)
                     if delta_text:
@@ -156,13 +98,13 @@ class AnthropicMessagesClient(LLMClient):
                         most_recent_received_token_time = time.monotonic()
                         tokens_received += 1
                         generated_text += delta_text
+                        if is_thinking_delta(data):
+                            reasoning_delivered = True
 
             total_request_time = time.monotonic() - start_time
-            output_throughput = tokens_received / total_request_time
 
         except Exception as e:
-            metrics[common_metrics.ERROR_MSG] = error_msg
-            metrics[common_metrics.ERROR_CODE] = error_response_code
+            error_code = error_response_code
             tokens_received = 1
             print("-------------body-------------")
             print(body)
@@ -171,12 +113,18 @@ class AnthropicMessagesClient(LLMClient):
             print(error_response_code)
             print(error_msg)
 
-        metrics[common_metrics.INTER_TOKEN_LAT] = sum(time_to_next_token)
-        metrics[common_metrics.TTFT] = ttft
-        metrics[common_metrics.E2E_LAT] = total_request_time
-        metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = output_throughput
-        metrics[common_metrics.NUM_TOTAL_TOKENS] = tokens_received + prompt_len
-        metrics[common_metrics.NUM_OUTPUT_TOKENS] = tokens_received
-        metrics[common_metrics.NUM_INPUT_TOKENS] = prompt_len
+        metrics = assemble_metrics(
+            time_to_next_token=time_to_next_token,
+            ttft=ttft,
+            total_request_time=total_request_time,
+            tokens_received=tokens_received,
+            prompt_len=prompt_len,
+            error_code=error_code,
+            error_msg=error_msg,
+            generated_text=generated_text,
+            usage=usage,
+            reasoning_delivered=reasoning_delivered,
+            truncated=not completed,
+        )
 
         return metrics, generated_text, request_config

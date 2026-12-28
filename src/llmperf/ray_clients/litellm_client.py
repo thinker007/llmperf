@@ -2,9 +2,17 @@ import time
 from typing import Any, Dict
 import ray
 
+from llmperf.litellm_compat import (
+    keep_reasoning_chunks,
+    stream_was_truncated,
+)
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
-from llmperf import common_metrics
+from llmperf.ray_clients.metrics_assembly import assemble_metrics
+from llmperf.token_accounting import (
+    usage_from_litellm_chunks,
+    with_include_usage,
+)
 
 
 @ray.remote
@@ -43,26 +51,26 @@ class LiteLLMClient(LLMClient):
         }
         sampling_params = request_config.sampling_params
         body.update(sampling_params or {})
+        # Only OpenAI-compatible endpoints need to be asked for usage.
+        if model.startswith("openai/"):
+            with_include_usage(body)
 
         time_to_next_token = []
         tokens_received = 0
         ttft = 0
-        error_response_code = -1
         generated_text = ""
         error_msg = ""
-        output_throughput = 0
         total_request_time = 0
+        response = None
+        reasoning_delivered = False
 
-        metrics = {}
-
-        metrics[common_metrics.ERROR_CODE] = None
-        metrics[common_metrics.ERROR_MSG] = ""
+        error_code = None
 
         try:
             start_time = time.monotonic()
             most_recent_received_token_time = time.monotonic()
 
-            response = completion(**body)
+            response = keep_reasoning_chunks(completion(**body))
             ttft = 0
             for tok in response:
                 if tok.choices[0].delta:
@@ -78,6 +86,7 @@ class LiteLLMClient(LLMClient):
                                 time.monotonic() - most_recent_received_token_time
                             )
                         if delta.get("reasoning_content", None):
+                            reasoning_delivered = True
                             generated_text += delta["reasoning_content"]
                         else:
                             generated_text += delta["content"]
@@ -86,20 +95,28 @@ class LiteLLMClient(LLMClient):
 
             total_request_time = time.monotonic() - start_time
 
-            output_throughput = tokens_received / total_request_time
-
         except Exception as e:
-            metrics[common_metrics.ERROR_MSG] = error_msg
-            metrics[common_metrics.ERROR_CODE] = error_response_code
+            error_msg = str(e)
+            # -1: the exception has no HTTP status. None would be classed
+            # as empty_response by assemble_metrics.
+            status_code = getattr(e, "status_code", None)
+            error_code = -1 if status_code is None else status_code
 
             print(f"Warning Or Error: {e}")
-            print(error_response_code)
+            print(error_code)
 
-        metrics[common_metrics.INTER_TOKEN_LAT] = sum(time_to_next_token)
-        metrics[common_metrics.TTFT] = ttft
-        metrics[common_metrics.E2E_LAT] = total_request_time
-        metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = output_throughput
-        metrics[common_metrics.NUM_TOTAL_TOKENS] = tokens_received + prompt_len
-        metrics[common_metrics.NUM_OUTPUT_TOKENS] = tokens_received
-        metrics[common_metrics.NUM_INPUT_TOKENS] = prompt_len
+        metrics = assemble_metrics(
+            time_to_next_token=time_to_next_token,
+            ttft=ttft,
+            total_request_time=total_request_time,
+            tokens_received=tokens_received,
+            prompt_len=prompt_len,
+            error_code=error_code,
+            error_msg=error_msg,
+            generated_text=generated_text,
+            usage=usage_from_litellm_chunks(getattr(response, "chunks", [])),
+            reasoning_delivered=reasoning_delivered,
+            truncated=stream_was_truncated(response),
+        )
+
         return metrics, generated_text, request_config

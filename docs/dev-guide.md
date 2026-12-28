@@ -16,6 +16,8 @@ llmperf/
 ├── src/llmperf/
 │   ├── models.py              # RequestConfig 数据模型（统一入参）
 │   ├── common_metrics.py      # 指标 key 常量（两路线共用）
+│   ├── token_accounting.py    # Token 计数、ITL、错误判定规则（两路线共用）
+│   ├── anthropic_protocol.py  # /v1/messages 协议解析（两路线共用）
 │   ├── ray_llm_client.py      # ★ LLMClient 抽象基类（全仓最重要的契约）
 │   ├── common.py              # ★ 客户端注册表 + 工厂（加厂商的落点）
 │   ├── requests_launcher.py   # Ray ActorPool 调度器
@@ -30,6 +32,7 @@ llmperf/
 │       ├── __main__.py        # CLI 入口
 │       ├── runner.py          # asyncio worker-pool 并发引擎（核心，311 行）
 │       ├── http_client.py     # HTTP 直连模式
+│       ├── record.py          # 单请求记录装配（litellm/直连共用）
 │       ├── prompts.py         # prompt 采样
 │       └── metrics.py         # 指标聚合（纯函数）
 └── tests/                     # 全部纯函数级单测，不连网、不起 Ray
@@ -104,7 +107,7 @@ class FooClient(LLMClient):
 
 ### 写客户端的三条范式（照抄 `anthropic_messages_client.py`）
 
-1. **把协议解析抽成纯函数**。SSE 分帧这类易错逻辑抽成不依赖 Ray/网络的纯函数（如 `parse_data_line` / `extract_delta_text`），这样能直接用 pytest 断言，不用起 Ray。**这是全仓贯穿的可测性设计。**
+1. **把协议解析抽成纯函数**。SSE 分帧这类易错逻辑抽成不依赖 Ray/网络的纯函数（如 `llmperf/anthropic_protocol.py` 的 `parse_data_line` / `extract_delta_text`，两条路线共用），这样能直接用 pytest 断言，不用起 Ray。**这是全仓贯穿的可测性设计。**
 2. **异常绝不逃逸**。单请求任何环节出错就地转成失败记录（写 `ERROR_CODE`/`ERROR_MSG`），一条坏请求不能拖垮整个池。
 3. **防御式边界**。空 `choices`、除零、空流都要有守卫——参考 `runner.py` 里的 `if not tok.choices: continue`。
 
@@ -122,9 +125,11 @@ class FooClient(LLMClient):
 python -m pytest tests/ -v
 ```
 
-> ⚠️ 环境提示（2026-07-25）：当前 `.venv` 是 `pydantic 2.4.2 + litellm 1.73.6`，不兼容会让依赖 litellm 的 4 个 benchmark 测试文件 import 失败（收集期报错），只有 18 例核心框架测试能跑。修法：`pip install 'pydantic>=2.5,<3'` 或 `pip install 'litellm==1.61.13'`。修好后应全绿（91 个测试函数）。
+CI（`.github/workflows/ci.yml`）在每次 push 和 PR 时运行：`pytest`（Python 3.8 / 3.9 / 3.10）和 `black --check .`（black 25.11.0）。不需要任何 API 密钥。
 
-现状分布：`tests/` 下 10 个文件——`test_benchmark_runner.py`(31) / `test_benchmark_metrics.py`(16) / `test_benchmark_cli.py`(12) / `test_benchmark_http_client.py`(10) / `test_anthropic_messages_client.py`(7) / `test_benchmark_prompts.py`(5) / `test_utils.py`(4) / `test_requests_launcher.py`(3) / `test_common.py`(2) / `test_token_benchmark_ray.py`(1)。
+> ⚠️ 环境提示（2026-07-25）：当前 `.venv` 是 `pydantic 2.4.2 + litellm 1.73.6`，不兼容会让依赖 litellm 的 4 个 benchmark 测试文件 import 失败（收集期报错），只有 18 例核心框架测试能跑。修法：`pip install 'pydantic>=2.5,<3'` 或 `pip install 'litellm==1.61.13'`。修好后应全绿。
+
+现状分布（`def test_` 函数数）：`tests/` 下 14 个文件、169 个函数（pytest 展开 235 例）——`test_ray_client_metrics.py`(25) / `test_benchmark_runner.py`(44) / `test_benchmark_metrics.py`(17) / `test_benchmark_http_client.py`(14) / `test_benchmark_cli.py`(12) / `test_anthropic_messages_client.py`(10) / `test_llm_correctness.py`(10) / `test_benchmark_anthropic.py`(8) / `test_ray_inter_token_latency.py`(7) / `test_common.py`(6) / `test_benchmark_prompts.py`(5) / `test_token_benchmark_ray.py`(4) / `test_utils.py`(4) / `test_requests_launcher.py`(3)。
 
 ---
 
@@ -135,7 +140,7 @@ python -m pytest tests/ -v
 | **不准用 Python 3.10+ 语法**（`list[str]`、`X \| None`），一律 `typing.List/Dict/Tuple/Optional` | `pyproject.toml` 硬约束 `>=3.8,<3.11`，尤其 `benchmark/` 内 |
 | **`benchmark/runner.py` 禁止 `asyncio.gather` 批处理**，必须 worker-pool | 历史上 Ray 版因批处理语义踩过上游 #59 bug（「一批全完成才能发下一批」），约束刻在注释里 |
 | **提交前跑 `black`** | `bash pre-commit.sh`，无自定义配置走默认规则 |
-| **改指标口径前先确认改的是哪条路线** | 两路线 ITL/token 口径已知不一致，混改会污染报告 |
+| **改指标口径前先确认改的是哪条路线** | 两路线 token 计数口径已知不一致，混改会污染报告 |
 
 ---
 
@@ -158,7 +163,7 @@ python -m pytest tests/ -v
 |---|---|---|
 | 并发原语 | Ray Actor + `ActorPool` + `threading.Thread` | 纯 asyncio worker-pool |
 | 加厂商 | 上面 §3 的注册表流程 | 直接改 `runner.py` 的请求体构造（litellm/HTTP 两后端） |
-| token 计数 | 固定 Llama 分词器 | `litellm.token_counter`（随模型变） |
+| token 计数 | OpenAI/Anthropic/LiteLLM 客户端优先用服务端用量，否则固定 Llama 分词器（规则见 `token_accounting.py`） | 优先用服务端用量，否则 `litellm.token_counter`（同一套规则） |
 | 依赖 | ray / pandas / transformers | 零新增（仅 litellm + requests） |
 
 两条路线**零侵入并存**：共享指标常量、独立运行，改一条不动另一条。加冷门厂商走 Ray 路线的注册表；优化轻量/开环/直连能力走 benchmark 路线。

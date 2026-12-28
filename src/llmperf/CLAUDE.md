@@ -65,6 +65,23 @@ def construct_clients(llm_api, num_clients):
 
 **坑点（对应 git log 中的 #59 修复）**：`launch_requests` 的"仅在有空闲 Actor 时提交"设计，与压测循环里"先 launch 再 get_next_ready，不 block"的组合方式，如果调用节奏不对，容易出现"并发数塌陷"——即所有 Actor 都在处理慢请求时，无法提交新任务，直到有一个恰好完成。`token_benchmark_ray.py` 目前通过多线程（每个线程一个独立的 `RequestsLauncher` + 单 Actor）来规避这个问题（见下）。`src/llmperf/benchmark/` 的设计文档中专门用 worker-pool 模型再次分析并修正了这类"批处理语义"缺陷。
 
+### `anthropic_protocol.py`（两条路线共用，不得引入 Ray）
+- Messages API 的协议解析：`parse_data_line()`、`extract_delta_text()`、`is_thinking_delta()`、`extract_usage()`（只认 `message_delta`）、`extract_error()`、`request_headers()`。
+- 端点：`resolve_api_base()`（显式值 → `ANTHROPIC_API_BASE` → 官方，benchmark 用）、`resolve_endpoint()`（Ray 路线用，另有 `OPENAI_*` 回退）。
+
+### `token_accounting.py`（两条路线共用，不得引入 Ray）
+- `ServerUsage` / `parse_openai_usage()` / `parse_anthropic_usage()`：读取服务端用量（后者只用于 `message_delta`）；`with_include_usage()`：给请求体加 `stream_options.include_usage`（`"stream_options": null` 去掉该字段）。
+- `server_visible_tokens()`：推理内容已下发则可见数 = 输出数（原生 Anthropic 例外：下发的通常是摘要，返回 `None` 走本地估算，由 `ServerUsage.reasoning_is_summary` 标记）；未下发则减去推理数；没有推理明细（或明细大于输出数）返回 `None`，即 ITL 改用本地估算。
+- `classify_response()`：已有错误码保留；否则截断流记 `truncated_stream`，完整但无可见文本记 `empty_response`（两条路线共用）。
+- `resolve_token_counts()`：服务端用量优先，缺失时（含“有文本却报 0”）退回本地估算，并给出来源。
+- `count_text_tokens()`：Ray 路线对**生成文本**的本地估算，不含特殊 token（Llama 分词器默认加 BOS，空串会算成 1）。prompt 采样长度不走它，保持原口径。
+- `usage_from_litellm_chunks()`：从 LiteLLM 流的原始 `chunks` 取服务端用量，跳过首块占位。
+- 使用方：Ray 的 OpenAI/Anthropic/LiteLLM 客户端与 `benchmark/`（两种后端）。
+- `inter_token_latency()`：`(E2E - TTFT) / (可见 Token 数 - 1)`。
+
+### `litellm_compat.py`（两条路线共用，不得引入 Ray）
+- `keep_reasoning_chunks()` / `akeep_reasoning_chunks()`：部分 litellm 版本（实测 1.61.20）会丢掉只含 `reasoning_content` 的流式帧；在读流前给原始帧补上 `provider_specific_fields`。同步与异步必须分开调用（Anthropic 迭代器两套协议都实现）。
+
 ### `common_metrics.py`
 纯字符串常量模块，定义所有指标的字典 key 名（如 `TTFT = "ttft_s"`、`INTER_TOKEN_LAT = "inter_token_latency_s"`）。所有客户端、聚合逻辑都从这里 import 常量而不是硬编码字符串（DRY）。
 
@@ -110,7 +127,8 @@ token_benchmark_ray.py
   → 用 LlamaTokenizerFast 对 generated_text 重新计数，覆盖客户端自己数的 tokens_received
     （只有 Anthropic/OpenAI/LiteLLM 客户端逐 delta 自增的计数会被这一步覆盖；
      SageMaker/VertexAI 客户端本身就已经用 Llama tokenizer 计数）
-  → 重算 INTER_TOKEN_LAT / NUM_TOTAL_TOKENS / REQ_OUTPUT_THROUGHPUT
+  → finalize_request_metrics() 确定输出/可见 Token 数及来源，重算 INTER_TOKEN_LAT / NUM_TOTAL_TOKENS / REQ_OUTPUT_THROUGHPUT
+    （ITL = (E2E - TTFT) / (可见 Token 数 - 1)，不大于 1 时为 0；非流式的 VertexAI 仍取均值）
   → metrics_summary() 用 pandas 算分位数 + 错误率
   → LLMPerfResults 包装 + flatten_dict + json.dump 落盘
 ```
@@ -151,6 +169,7 @@ token_benchmark_ray.py
 
 ## 变更记录 (Changelog)
 
+- 2026-12-27（`llm_correctness.py` 默认不再发送 `temperature`，issue #5）：采样参数只来自 `--additional-sampling-params`，只接受默认温度的模型不再 400；代价是不匹配率可能随机波动。`test_llm_correctness.py` 新增 2 例（默认不含、显式传入照发）。下方 2026-11-21 条目里“固定发 `temperature: 0.0`”的注意事项已失效。
 - 2026-11-21（`llm_correctness.py` 按密钥自动选协议）：`--llm-api` 默认改 `None`，复用 `common.resolve_llm_api(args.llm_api, os.environ)`；help 文案抽成 `common.LLM_API_HELP` 由两个脚本共用（DRY）。`test_llm_correctness.py` 新增 3 例（默认 `None`、接线、help 写明 openai/anthropic）。全仓 114 函数 / 128 例全绿；实测仅 `ANTHROPIC_*` → anthropic、仅 `OPENAI_*` → openai。注意：该脚本固定发 `temperature: 0.0`，只接受 `temperature=1` 的模型会 400，需 `--additional-sampling-params '{"temperature": 1}'`。
 - 2026-11-21（Anthropic 自动路由）：`test_common.py` 新增 4 例（`resolve_llm_api` 显式优先 / 仅 `ANTHROPIC_API_KEY` → `anthropic` / 仅 `OPENAI_API_KEY` 或都没配 → `openai` / 两者都配保持 `openai`）；`test_anthropic_messages_client.py` 新增 3 例（`resolve_endpoint` 的 `ANTHROPIC_*` 优先、`OPENAI_*` 回退并去尾部 `/v1`、默认 base 与缺 key 报错）。计数 104→111 函数、118→125 例。
 - 2026-07-05：首次生成本模块文档。

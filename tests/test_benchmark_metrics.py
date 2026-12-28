@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from llmperf import common_metrics as cm
 from llmperf.benchmark import metrics
 
@@ -162,3 +164,15 @@ def test_summarize_counts_empty_response_as_error():
     assert out[cm.NUM_ERRORS] == 1
     assert out[cm.NUM_COMPLETED_REQUESTS] == 0
     assert out[cm.ERROR_CODE_FREQ]["empty_response"] == 1
+
+
+# ---- ITL 按可见 Token 数 (issue #8) ----
+
+
+def test_itl_divides_by_visible_tokens_not_output_tokens():
+    # 隐藏推理：100 个输出 token 里只有 11 个下发。
+    raw = _raw(0.1, 1.1, 10, 100)
+    raw[cm.NUM_VISIBLE_TOKENS] = 11
+    d = metrics.derive_request_metrics(raw)
+    assert d[cm.INTER_TOKEN_LAT] == pytest.approx(0.1)
+    assert d[cm.REQ_OUTPUT_THROUGHPUT] == pytest.approx(100 / 1.1)

@@ -20,7 +20,9 @@ from llmperf.common import (
 )
 
 from llmperf.models import RequestConfig
+from llmperf.ray_clients.metrics_assembly import finalize_request_metrics
 from llmperf.requests_launcher import RequestsLauncher
+from llmperf.token_accounting import count_text_tokens
 from llmperf.utils import (
     randomly_sample_sonnet_lines_prompt,
     LLMPerfResults,
@@ -29,33 +31,6 @@ from llmperf.utils import (
 from tqdm import tqdm
 
 from transformers import LlamaTokenizerFast
-
-
-def finalize_request_metrics(
-    request_metrics: Dict[str, Any], gen_text: str, get_token_length
-) -> Dict[str, Any]:
-    """Recompute the output-token-dependent fields of a single request's metrics.
-
-    Both the main completion loop and the end-of-run cleanup sweep turn a
-    client-reported ``request_metrics`` dict plus the raw generated text into the
-    same final shape (recounted output tokens, inter-token latency, total tokens,
-    throughput). Sharing this implementation keeps the two call sites from ever
-    dividing inter-token latency by a different token count.
-    """
-    num_output_tokens = get_token_length(gen_text)
-    if num_output_tokens:
-        request_metrics[common_metrics.INTER_TOKEN_LAT] /= num_output_tokens
-    else:
-        request_metrics[common_metrics.INTER_TOKEN_LAT] = 0
-    request_metrics[common_metrics.NUM_OUTPUT_TOKENS] = num_output_tokens
-    request_metrics[common_metrics.NUM_TOTAL_TOKENS] = (
-        request_metrics[common_metrics.NUM_INPUT_TOKENS] + num_output_tokens
-    )
-    e2e_lat = request_metrics[common_metrics.E2E_LAT]
-    request_metrics[common_metrics.REQ_OUTPUT_THROUGHPUT] = (
-        num_output_tokens / e2e_lat if e2e_lat else 0
-    )
-    return request_metrics
 
 
 def get_token_throughput_latencies(
@@ -95,7 +70,7 @@ def get_token_throughput_latencies(
     tokenizer = LlamaTokenizerFast.from_pretrained(
         "hf-internal-testing/llama-tokenizer"
     )
-    get_token_length = lambda text: len(tokenizer.encode(text))
+    get_token_length = lambda text: count_text_tokens(tokenizer, text)
 
     if not additional_sampling_params:
         additional_sampling_params = {}

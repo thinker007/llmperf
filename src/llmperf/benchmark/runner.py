@@ -7,6 +7,7 @@
 
 import asyncio
 import functools
+import os
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,9 +16,16 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from litellm import acompletion, token_counter
 
+from llmperf.litellm_compat import akeep_reasoning_chunks, stream_was_truncated
+from llmperf import anthropic_protocol
 from llmperf import common_metrics as cm
 from llmperf.benchmark import http_client
 from llmperf.benchmark.prompts import sample_output_len, sample_prompt
+from llmperf.benchmark.record import build_record
+from llmperf.token_accounting import (
+    usage_from_litellm_chunks,
+    with_include_usage,
+)
 
 
 def _get(delta: Any, key: str) -> Optional[str]:
@@ -54,16 +62,32 @@ class BenchmarkConfig:
     # HTTP 直连模式（spec 2026-07-22）：None=走 litellm（默认）；设置后绕开
     # litellm SDK，直连该 base URL 的 OpenAI 兼容 /chat/completions 端点。
     api_base: Optional[str] = None
-    api_key_env: str = "OPENAI_API_KEY"
+    api_key_env: Optional[str] = None
+    # None=现状（litellm，或 api_base 直连 OpenAI 兼容端点）；"anthropic"=直连
+    # /v1/messages，此时 api_base 缺省由 __post_init__ 补齐。
+    llm_api: Optional[str] = None
     # Warmup（spec 2026-07-25）：>0 时，正式测量前先发这么多条请求并丢弃其指标，
     # 把被测端打到稳态（模型换入/缓存预热/连接首建），避免冷启动污染分位数。
     num_warmup_requests: int = 0
+
+    def __post_init__(self) -> None:
+        if self.llm_api == "anthropic":
+            self.api_base = anthropic_protocol.resolve_api_base(
+                self.api_base, os.environ
+            )
+            self.api_key_env = self.api_key_env or anthropic_protocol.API_KEY_ENV
+        elif self.llm_api is None:
+            self.api_key_env = self.api_key_env or "OPENAI_API_KEY"
+        else:
+            raise ValueError("unsupported llm_api: %r" % self.llm_api)
 
 
 def _build_body(
     config: BenchmarkConfig, prompt_text: str, sampled_max_tokens: int
 ) -> Dict[str, Any]:
-    """两条后端（litellm / HTTP 直连）共用的请求体构造。
+    """各后端（litellm / HTTP 直连）共用的请求体构造。
+
+    Messages API 不接受 system 角色消息，也没有 stream_options。
 
     不含 timeout —— litellm 路径把它作为 acompletion 关键字参数附加，
     HTTP 路径把它传给 requests.post(timeout=...)，两者都不写进 JSON body。
@@ -72,10 +96,10 @@ def _build_body(
     调用方须在自己的 try 块内调用本函数，让异常被统一转成失败记录而不
     外逃（A2 契约，评审 finding #1）。
     """
-    messages = [
-        {"role": "system", "content": ""},
-        {"role": "user", "content": prompt_text},
-    ]
+    anthropic = config.llm_api == "anthropic"
+    messages = [{"role": "user", "content": prompt_text}]
+    if not anthropic:
+        messages.insert(0, {"role": "system", "content": ""})
     body: Dict[str, Any] = {
         "model": config.model,
         "messages": messages,
@@ -83,18 +107,7 @@ def _build_body(
         "max_tokens": sampled_max_tokens,
     }
     body.update(config.additional_sampling_params or {})
-    return body
-
-
-def _failure_record(num_input_tokens: int, error_msg: str) -> Dict[str, Any]:
-    return {
-        cm.TTFT: 0.0,
-        cm.E2E_LAT: 0.0,
-        cm.NUM_INPUT_TOKENS: num_input_tokens,
-        cm.NUM_OUTPUT_TOKENS: 0,
-        cm.ERROR_CODE: "unknown",
-        cm.ERROR_MSG: error_msg,
-    }
+    return body if anthropic else with_include_usage(body)
 
 
 async def _single_request(
@@ -116,7 +129,11 @@ async def _single_request(
         try:
             body = _build_body(config, prompt_text, sampled_max_tokens)
         except Exception as e:
-            return _failure_record(num_input_tokens, str(e))
+            return build_record(
+                num_input_tokens=num_input_tokens,
+                error_code="unknown",
+                error_msg=str(e),
+            )
         loop = asyncio.get_event_loop()
         fn = functools.partial(
             http_client.single_request_sync,
@@ -126,6 +143,7 @@ async def _single_request(
             num_input_tokens,
             timeout,
             body,
+            **({"llm_api": config.llm_api} if config.llm_api else {}),
         )
         return await loop.run_in_executor(executor, fn)
 
@@ -134,7 +152,10 @@ async def _single_request(
     error_code: Optional[str] = None
     error_msg = ""
     e2e = 0.0
-    num_output_tokens = 0
+    local_tokens = 0
+    usage = None
+    reasoning_delivered = False
+    truncated = False
 
     try:
         # body 组装放进 try：非 dict 的 additional_sampling_params 会让 update 抛
@@ -142,7 +163,7 @@ async def _single_request(
         body = _build_body(config, prompt_text, sampled_max_tokens)
         body["timeout"] = timeout
         start = time.monotonic()
-        response = await acompletion(**body)
+        response = akeep_reasoning_chunks(await acompletion(**body))
         async for tok in response:
             # include_usage 末帧/心跳帧会带空 choices，越过 choices[0] 会抛
             # IndexError 把已成功的请求整条误判为失败（H3）。
@@ -156,22 +177,28 @@ async def _single_request(
                 if ttft == 0:
                     ttft = time.monotonic() - start
                 generated_text += piece
+                if _get(delta, "reasoning_content"):
+                    reasoning_delivered = True
         e2e = time.monotonic() - start
-        num_output_tokens = token_counter(model=config.model, text=generated_text)
-        if generated_text == "":
-            error_code = "empty_response"
+        local_tokens = token_counter(model=config.model, text=generated_text)
+        usage = usage_from_litellm_chunks(getattr(response, "chunks", []))
+        truncated = stream_was_truncated(response)
     except Exception as e:  # 修正源码吞噬 bug：从 e 真实提取（spec §13）。
         error_msg = str(e)
         sc = getattr(e, "status_code", None)
         error_code = "unknown" if sc is None else str(sc)
-    return {
-        cm.TTFT: ttft,
-        cm.E2E_LAT: e2e,
-        cm.NUM_INPUT_TOKENS: num_input_tokens,
-        cm.NUM_OUTPUT_TOKENS: num_output_tokens,
-        cm.ERROR_CODE: error_code,
-        cm.ERROR_MSG: error_msg,
-    }
+    return build_record(
+        num_input_tokens=num_input_tokens,
+        ttft=ttft,
+        e2e=e2e,
+        generated_text=generated_text,
+        local_tokens=local_tokens,
+        usage=usage,
+        reasoning_delivered=reasoning_delivered,
+        error_code=error_code,
+        error_msg=error_msg,
+        truncated=truncated,
+    )
 
 
 def _arrival_offsets(rate: float, count: int, horizon: float) -> List[float]:

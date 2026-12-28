@@ -25,6 +25,7 @@
 | `src/llmperf/benchmark/metrics.py` | **已完成**（Task 2） |
 | `src/llmperf/benchmark/runner.py` | **已完成**（Task 3） |
 | `src/llmperf/benchmark/__main__.py` | **已完成**（Task 4） |
+| `src/llmperf/benchmark/record.py` | **已完成** — `build_record()`：litellm 与 HTTP 直连共用的单请求记录装配 |
 | `src/llmperf/benchmark/http_client.py` | **已完成**（HTTP 直连模式，2026-07-22） |
 | `tests/test_benchmark_prompts.py` | **已完成** — 4 用例 |
 | `tests/test_benchmark_metrics.py` | **已完成** — 14 用例（+A3 空流） |
@@ -92,6 +93,13 @@ async def _dispatch_at(config, text, n_in, max_tokens, offset, start, sem, resul
 def _build_body(config, prompt_text, sampled_max_tokens) -> Dict[str, Any]  # 两条后端共用请求体（纯函数）
 ```
 
+### `record.py`
+```python
+def build_record(*, num_input_tokens, ttft=0.0, e2e=0.0, generated_text="", local_tokens=0,
+                 usage=None, reasoning_delivered=False, error_code=None, error_msg="") -> Dict[str, Any]
+```
+- 计数与错误判定规则来自 `../token_accounting.py`，与 Ray 路线同一份。
+
 ### `http_client.py`（HTTP 直连模式，2026-07-22 新增）
 ```python
 def parse_sse_line(raw_line: bytes) -> Optional[Dict[str, Any]]     # 'data: {...}' -> dict；[DONE]/空行/非data行 -> None
@@ -107,7 +115,13 @@ def single_request_sync(model, api_base, api_key_env, num_input_tokens, request_
 - **`_single_request` 绝不让异常逃逸（A2 硬化）**：流式采集骨架照搬 `ray_clients/litellm_client.py:61-103`（只把同步 `for` 换成 `async for`），整个请求生命周期包在 `try/except Exception as e` 内，`num_output_tokens`/`token_counter` 计费也移进 `try`——任何环节抛错都被就地转成一条带 `error_code`/`error_msg` 的 result dict 返回，**不会**冒泡到 worker 协程把整个池带崩。
 - **错误码从异常真实提取，且保留 `status_code == 0`（A4 硬化）**：`sc = getattr(e, "status_code", None); error_code = "unknown" if sc is None else str(sc)`。原代码写的是 `sc or "unknown"`，会把合法的 `status_code == 0` 误吞成 `"unknown"`——已修正为只在 `None` 时才落 `"unknown"`。
 - **空流判为失败（A3 硬化，语义变更）**：请求成功返回但 `generated_text == ""`（模型没吐任何 token）时，`error_code` 置为 `"empty_response"`。此前这类请求被计为成功、污染分位数统计。`metrics.summarize` 因此会把它计入 `number_errors` / `error_code_frequency`。
+- **截断流判为失败（语义变更）**：流没收到结束标记且无其他错误时记 `"truncated_stream"`（优先于 `empty_response`）。直连看 `_Protocol.is_end`；litellm 路径看 `litellm_compat.stream_was_truncated()`，限制见 `docs/benchmark.md`。
 - **`reasoning_content` 与 `content` 都计入（A1 硬化）**：推理模型的思维链与正文都进 `generated_text` 和 TTFT 判定——对应仓库历史上 `80a6566` 修的"流式下没提取 reasoning_content 导致 TTFT 算错"那个坑。本轮把这段抽成纯函数 `extract_content(delta)`（内部 `_get` 兼容 delta 是 dict 还是 pydantic 对象两种形态），既做对又可脱离网络直接单测四种 delta 形态。
+
+### `/v1/messages` 直连（issue #10）
+- `--llm-api anthropic` / `BenchmarkConfig.llm_api="anthropic"`；`__post_init__` 补齐 `api_base` 与 `api_key_env`，因此复用 HTTP 直连的线程池与分发路径。
+- `http_client._PROTOCOLS` 描述两种协议的差异（URL、请求头、分帧、事件读取）；解析函数在 `llmperf/anthropic_protocol.py`。本模块不得引入 Ray（`test_benchmark_anthropic.py` 有子进程断言）。
+- summary 的 `llm_api`：`anthropic` / `openai` / `litellm`。
 
 ### `__main__.py` / `__init__.py`
 ```python
@@ -147,16 +161,21 @@ BenchmarkConfig: model, mean_input_tokens=550, stddev_input_tokens=150,
                  mean_output_tokens=150, stddev_output_tokens=80,
                  num_concurrent_requests=10, max_num_completed_requests=10,
                  timeout=90, additional_sampling_params={}, request_rate=None,
-                 api_base=None, api_key_env="OPENAI_API_KEY"
+                 api_base=None, api_key_env=None, llm_api=None
 run_benchmark(config) -> (results: List[Dict], wall_clock_s: float)
 ```
 
 **与旧 Ray 路线的关键指标口径差异（已生效，非纸面设计）**：
 
-- **Inter-Token Latency**：旧版 `token_benchmark_ray.py` 用 `sum(time_to_next_token) / chunk数`（首项混入 TTFT，分母是 chunk 数而非 token 数，语义不纯净）；本模块用 `(E2E_LAT - TTFT) / (NUM_OUTPUT_TOKENS - 1)`（`NUM_OUTPUT_TOKENS <= 1` 时为 0）。**两条路线的 ITL 数值不可直接比较**，`docs/benchmark.md` 用 ⚠️ 标出。修改这个公式前先读设计规格 §7 决策 2。
+- **Inter-Token Latency**：`(E2E_LAT - TTFT) / (NUM_VISIBLE_TOKENS - 1)`（不大于 1 时为 0），与 Ray 路线共用 `llmperf.token_accounting.inter_token_latency`。走本地估算时两条路线分词器不同，数值不可直接比较。
+- **服务端用量（issue #8）**：两种后端默认带 `stream_options.include_usage`（`_build_body` 内 `with_include_usage`，`"stream_options": null` 关闭）。记录由 `record.py::build_record()` 统一装配，含 `number_visible_tokens` 与 `output_token_source`。litellm 路径只从 `response.chunks` 读用量（`token_accounting.usage_from_litellm_chunks()`，跳过首块占位）：下发的分块被删掉了 `usage`，末尾重组帧在服务端没给时是 litellm 的估算。
 - **并发模型**：旧版"派发一批 N 个再一起等"（历史上因此产生过 #59 并发数塌陷 bug）；本模块钉死用 worker-pool，在途请求数稳定等于 N。
 
 **错误分类（2026-07-15 硬化后）**：单请求 `error_code` 取值口径——异常路径取 `str(e.status_code)`（含合法的 `"0"`，仅 `None` 时落 `"unknown"`，A4）；成功返回但零 token 的空流落 `"empty_response"`（A3，语义变更：此前计为成功）。这两类都会被 `summarize` 计入 `number_errors` / `error_code_frequency`。
+
+没收到结束标记的流另记 `"truncated_stream"`，同样计入错误。
+
+HTTP 直连的 OpenAI 流内 `{"error": ...}` 帧记为失败：`error_code` 取帧里的 `code`（null 记 `"-1"`），不论此前是否已收到内容。
 
 ## 测试与质量
 
@@ -204,6 +223,9 @@ python -m pytest tests/test_benchmark_prompts.py tests/test_benchmark_metrics.py
 - `docs/superpowers/plans/2026-06-28-litellm-benchmark-integration-plan.md`（实施计划，已全部完成）
 
 ## 变更记录 (Changelog)
+
+- 2026-12-28（issue #10，直连原生 `/v1/messages`）：新增 `--llm-api anthropic`；协议解析抽到 `llmperf/anthropic_protocol.py`；summary 记录 `llm_api`。
+- 2026-12-28（issue #8）：两种后端采用服务端用量，ITL 改按可见 Token 数，`empty_response` 附服务端输出 Token 数；新增 `record.py`。
 
 - 2026-07-22（HTTP 直连模式）：新增 `--api-base`/`BenchmarkConfig.api_base`——绕开 litellm SDK，`http_client.py` 用 `requests` 直连 OpenAI 兼容 `/chat/completions` 流式端点、手工解析 SSE（含 H3 同款空 `choices` 守卫）。`requests`（同步）经专属 `ThreadPoolExecutor`（尺寸=`num_concurrent_requests`）桥接进 asyncio，不依赖/受限于全局默认 executor 的 32 容量上限。`runner.py` 抽出共享的 `_build_body` 供两条后端复用，`_single_request` 改为薄分发层，闭环/开环调度代码零改动（只多透传一个 `executor` 参数）。summary 新增 `backend`（始终写入）与 `api_base`（设置时写入）两键。不传 `--api-base` 时 litellm 路径行为与输出结构零变化。测试 57 → 74 个函数（pytest 87 例）。
 - 2026-07-20（开环请求速率模式）：新增 `--request-rate` / `BenchmarkConfig.request_rate`——泊松到达（`_arrival_offsets` 纯函数时刻表 + `_dispatch_at` 发射协程）+ `Semaphore` 在途上限 + 每请求 `scheduling_delay_s` + summary 条件追加 `scheduling_delay_s` 统计块与 `achieved_requests_per_s`。闭环（默认）行为与输出结构零变化。同轮收口上一迭代遗留的 M2 半成品（`sample_random_positive_int` 的 `mean<=0` 快速失败 + CLI 层 mean/stddev 校验）。测试 43 → 57 个函数（pytest 70 例）。

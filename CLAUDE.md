@@ -88,6 +88,8 @@ python llm_correctness.py --model "meta-llama/Llama-2-7b-chat-hf" \
 bash pre-commit.sh   # 内部执行 black . -q
 ```
 
+CI：`.github/workflows/ci.yml` 在每次 push 和 PR 时运行 `pytest`（Python 3.8/3.9/3.10）与 `black --check .`。black 固定为 25.11.0（`requirements-dev.txt` 与 workflow 两处同步修改）。
+
 ## 测试策略
 
 测试框架为 `pytest`（作为运行时依赖声明在 `pyproject.toml`，而非 dev 依赖；`requirements-dev.txt` 中只有 `black`）。运行全部测试：
@@ -115,6 +117,12 @@ python -m pytest tests/ -v
 
 ## 变更记录 (Changelog)
 
+- 2026-12-28（benchmark 原生 `/v1/messages`，#10）：`python -m llmperf.benchmark --llm-api anthropic` 直连 `/v1/messages`（闭环、开环、warmup），协议解析在 `llmperf/anthropic_protocol.py`，与 Ray 路线共用；不传该参数时行为不变。
+- 2026-12-28（benchmark 采用服务端用量，issue #8）：litellm 与 HTTP 直连两种方式按与 Ray 路线共用的 `token_accounting.py` 计数和算 ITL；默认请求 `stream_options.include_usage`（`"stream_options": null` 关闭）；记录新增 `number_visible_tokens`、`output_token_source`。新结果不与历史结果可比。
+
+- 2026-12-28（Ray 路线统一 ITL 公式，#6）：流式客户端的 ITL 改为 `(E2E - TTFT) / (可见 Token 数 - 1)`，不大于 1 时为 0，由 `finalize_request_metrics()` 计算；首字延迟不再计入，新旧结果不可比。非流式的 VertexAI 行为不变。
+- 2026-12-27（`llm_correctness.py` 默认不再发送 `temperature`，issue #5）：采样参数只来自 `--additional-sampling-params`，只接受默认温度的模型不再 400；代价是不匹配率可能随机波动。`test_llm_correctness.py` 新增 2 例（默认不含、显式传入照发）。下方 2026-11-21 条目里“固定发 `temperature: 0.0`”的注意事项已失效。
+- 2026-12-27（Ray 客户端指标装配收口）：5 个客户端末尾重复的 metrics 装配块抽成 `ray_clients/metrics_assembly.py::assemble_metrics()`（纯函数，参数全部 keyword-only 且必填，漏传直接 `TypeError`；吞吐量在函数内统一计算）。顺带修复：sagemaker/vertexai 原先把 `INTER_TOKEN_LAT` 存成列表，`finalize_request_metrics()` 做 `/=` 时抛 `TypeError`，现统一为和值。新增 `tests/test_ray_client_metrics.py`（4 函数 / 25 例，假网络+假时钟驱动 5 个客户端），全仓 118 函数 / 153 例全绿；openai/anthropic/litellm 输出经重构前后快照对比逐字段一致。sagemaker/vertexai 仅用假后端验证过，未连真实端点。
 - 2026-11-21（`llm_correctness.py` 按密钥自动选协议）：`--llm-api` 默认改 `None`，复用 `common.resolve_llm_api(args.llm_api, os.environ)`；help 文案抽成 `common.LLM_API_HELP` 由两个脚本共用（DRY）。`test_llm_correctness.py` 新增 3 例（默认 `None`、接线、help 写明 openai/anthropic）。全仓 114 函数 / 128 例全绿；实测仅 `ANTHROPIC_*` → anthropic、仅 `OPENAI_*` → openai。注意：该脚本固定发 `temperature: 0.0`，只接受 `temperature=1` 的模型会 400，需 `--additional-sampling-params '{"temperature": 1}'`。
 - 2026-11-21（Ray 路线原生 Anthropic 按密钥自动路由）：`token_benchmark_ray.py --llm-api` 默认值改为 `None`，由 `common.resolve_llm_api()` 决定——显式值优先，否则按已配置的密钥判定：只配 `ANTHROPIC_API_KEY` 走原生 `/v1/messages` 客户端，其余（只配 `OPENAI_API_KEY`、两者都配、都没配）仍走 `openai`。`anthropic_messages_client.resolve_endpoint()` 抽成纯函数：`ANTHROPIC_*` 优先，缺失时回退 `OPENAI_API_BASE/KEY`（去尾部 `/v1`，防 `/v1/v1/messages`）。新增 7 个测试函数，全仓 111 函数 / 125 例全绿；实测 `--model anthropic-ccmax/claude-sonnet-5-5` 三条路径（显式 `anthropic`、仅 `ANTHROPIC_*` 自动、仅 `OPENAI_*` 自动 → `openai`）经同一网关均 0 错误。
 - 2026-09-10（Ray 路线审计发现 A/D/E 重做，TDD 逐条独立提交）：`docs/code-summary.md` §10-11 记录的 5 处 Ray 老路线审计发现（A-E）此前只落地了 B、C，本次把剩余 **A（ITL 除数在主循环/收尾段不一致）、D（`llm_correctness()` 默认 `llm_api="chat"` 未注册）、E（结果横幅 `\Results` 非法转义）** 补齐，每处独立 Red→Green→black→commit：A 抽取 `finalize_request_metrics()` 统一两条调用路径（`token_benchmark_ray.py`）；D 默认值改 `"openai"`、docstring 指向 `SUPPORTED_APIS`（`llm_correctness.py`）；E 修正为 `\n`。全仓测试 99 函数/113 例 → **104 函数/118 例**，全绿。同步更新 `tests/CLAUDE.md`、`docs/code-summary.md`、`docs/dev-guide.md` 中过时的计数与"待修复"状态。
@@ -124,3 +132,17 @@ python -m pytest tests/ -v
 - 2026-07-05（第三次扫描）：`src/llmperf/benchmark/` 完工——`runner.py`（asyncio worker-pool 并发引擎，修正原代码错误吞噬 bug）、`__main__.py`/`__init__.py`（CLI 入口）全部落地，加上 `docs/benchmark.md` 用户文档，5 个 Task、26 个测试全绿。同时修复了从 `utils.py` 移植时带过来的一个既有死循环 bug（`prompts.py::sample_prompt` 在 `stddev=0` 且 `mean` 小于基底前缀长度时会挂死，测试运行时才被发现）。计划文档 checkbox 已回填。
 - 2026-07-05（第二次扫描）：核实发现 `src/llmperf/benchmark/metrics.py` 与 `tests/test_benchmark_metrics.py` 已实际存在（此前记录为"未创建"），更新架构总览、模块索引表与 AI 使用指引中的相关措辞；确认 `src/llmperf/ray_clients/CLAUDE.md`、`src/llmperf/benchmark/CLAUDE.md`、`tests/CLAUDE.md`、`.claude/index.json` 均已存在并已增量更新（详见各自文件的变更记录）。
 - 2026-07-05（首次扫描）：首次执行自适应初始化架构扫描，生成根级与各模块 `CLAUDE.md`、`.claude/index.json`。
+
+## Agent skills
+
+### Issue tracker
+
+Issue 和 spec 记录在 GitHub Issues（`thinker007/llmperf`），用 `gh` CLI 读写；外部 PR 不作为需求入口。见 `docs/agents/issue-tracker.md`。
+
+### Triage labels
+
+沿用五个默认标签：`needs-triage`、`needs-info`、`ready-for-agent`、`ready-for-human`、`wontfix`。见 `docs/agents/triage-labels.md`。
+
+### Domain docs
+
+单一上下文：根目录的 `GLOSSARY.md` 和 `docs/adr/`。见 `docs/agents/domain.md`。

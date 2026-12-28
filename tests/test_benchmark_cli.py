@@ -111,6 +111,7 @@ def test_api_base_wired_into_config_and_summary(monkeypatch, capsys):
     assert captured["config"].api_key_env == "MY_KEY"
     summary = json.loads(capsys.readouterr().out)
     assert summary["backend"] == "http"
+    assert summary["llm_api"] == "openai"
     assert summary["api_base"] == "http://localhost:8000/v1"
 
 
@@ -122,6 +123,7 @@ def test_no_api_base_defaults_to_litellm_backend(monkeypatch, capsys):
     cli.main(["--model", "m"])
     summary = json.loads(capsys.readouterr().out)
     assert summary["backend"] == "litellm"
+    assert summary["llm_api"] == "litellm"
     assert "api_base" not in summary
 
 

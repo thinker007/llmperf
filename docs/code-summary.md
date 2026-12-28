@@ -23,7 +23,7 @@ llmperf 是一把量化 LLM API **性能**（TTFT 首字延迟、ITL 逐字延�
 | 依赖 | ray / pandas / transformers | 零新增依赖（仅 litellm + requests） |
 | token 计数 | 固定 Llama 分词器（跨模型口径统一） | `litellm.token_counter` |
 
-**两条路线指标口径不完全一致**（尤其 ITL 公式，见 §6），跨路线不要直接对比数字。
+**两条路线指标口径不完全一致**（尤其 token 计数，见 §6），跨路线不要直接对比数字。
 
 ---
 
@@ -63,7 +63,7 @@ llmperf 是一把量化 LLM API **性能**（TTFT 首字延迟、ITL 逐字延�
 5 个 `@ray.remote` Actor，逐一实现 `llm_request` 三元组。以原生 Anthropic 客户端为范例说明共性：
 
 ### `anthropic_messages_client.py`（原生 `/v1/messages`，非借道 litellm）
-- **纯函数抽离**：`parse_data_line`（从 SSE `data:` 行取 JSON，跳过 `event:`/`: ping`/空行）和 `extract_delta_text`（只认 `content_block_delta`，同时处理 `text_delta` 与推理模型的 `thinking_delta`，让首个 thinking token 计入 TTFT）。这两个函数不依赖 Ray/网络，可直接用 pytest 断言——**这是本仓库反复出现的可测性策略**。
+- **纯函数抽离**（位于 `llmperf/anthropic_protocol.py`，不依赖 Ray，`benchmark --llm-api anthropic` 共用）：`parse_data_line`（从 SSE `data:` 行取 JSON，跳过 `event:`/`: ping`/空行）和 `extract_delta_text`（只认 `content_block_delta`，同时处理 `text_delta` 与推理模型的 `thinking_delta`，让首个 thinking token 计入 TTFT）。这两个函数不依赖 Ray/网络，可直接用 pytest 断言——**这是本仓库反复出现的可测性策略**。
 - 逐帧累计：首个 delta 记 TTFT，之后每帧记 inter-token 间隔；`type=="error"` 帧主动 `raise`；异常统一落到 `ERROR_CODE/ERROR_MSG`。
 - 环境变量：`ANTHROPIC_API_KEY`（→ `x-api-key`）、`ANTHROPIC_API_BASE`（默认官方）、`ANTHROPIC_VERSION`。`max_tokens` 是 Messages API 必填，缺省兜底 512。
 
@@ -93,18 +93,19 @@ run_benchmark    ← 调度入口，闭环/开环二选一
 - **空 choices 守卫**（H3）：`include_usage` 末帧/心跳帧带空 `choices`，越过 `choices[0]` 会抛 `IndexError` 把已成功请求整条误判失败——`if not tok.choices: continue` 化解。
 - **错误码真实提取**：修正原 litellm_client 把 error_code 写死常量的"吞噬 bug"，从异常的 `status_code` 真实取值。
 - **空流判 empty_response**（A3 有意语义变更）：`generated_text==""` 记 `empty_response` 错误。
+- **截断流判 truncated_stream**：没有其他错误、流结束时没见到结束标记。规则在 `token_accounting.classify_response()`，优先于 `empty_response`。litellm 路径看 `received_finish_reason`（`litellm_compat.stream_was_truncated()`，仅 `openai`/`anthropic`）。
 - **单请求超时=剩余预算**（B2 有意语义变更）：`max(0, timeout - elapsed)`，而非每请求都给满超时。
 - **到点不 cancel 在途**：worker 到超时只是"停止取新任务"，不打断已发出的请求。
 - **开环 SCHED_DELAY**：调度延迟=拿到名额时刻−计划到达时刻，对所有已发射请求（含失败）记录，因为客户端排队与请求成败无关。
 
 ### `http_client.py` — HTTP 直连模式（绕开 litellm SDK）
-`--api-base` 设置后直连 OpenAI 兼容 `/chat/completions`。
+`--api-base` 设置后直连 OpenAI 兼容 `/chat/completions`；`--llm-api anthropic` 直连 `/v1/messages`（两种协议的差异收在 `_Protocol` 里，收发与计时共用）。
 - 纯函数 `parse_sse_line` / `extract_delta_text` 可单测；`single_request_sync` 是唯一含 I/O 入口，**自洽处理全部异常，绝不外抛**（与 runner 的 A2 契约一致）。
 - 故意保持**完全同步**：在 runner 分配的专属 `ThreadPoolExecutor` 里跑（尺寸对齐 `num_concurrent_requests`），不用 asyncio 默认 executor（其容量 `min(32, cpu+4)` 高并发下会成隐性瓶颈）。
-- 同样带空 choices 守卫和 empty_response 判定。
+- 同样带空 choices 守卫、empty_response 判定和截断流判定（`_Protocol.is_end`）。
 
 ### `metrics.py` — 聚合（纯函数，无网络）
-- `derive_request_metrics`：补单请求派生指标。**ITL 口径 = `(e2e-ttft)/(out-1)`**（spec §7 决策 2，与 Ray 版不同——这是两路线口径差异的根源）。
+- `derive_request_metrics`：补单请求派生指标。**ITL = `(e2e-ttft)/(可见 token 数-1)`**，与 Ray 路线共用 `token_accounting.inter_token_latency()`；token 计数由 `benchmark/record.py::build_record()` 装配。
 - `summarize`：仅对成功请求算分位数（p25/50/75/90/95/99，`statistics.quantiles` inclusive 法）/均值/极值/标准差；错误按 code 计频；整体吞吐/错误率/完成速率。
 - 除零统一口径 `_safe_div`（分母≤0 返回 `None`）；n=0/1 的分位数/标准差都有安全分支。
 - 开环记录才写 `SCHED_DELAY`/`ACHIEVED_REQUEST_RATE` 块，闭环 summary 键集合逐字节不变（向后兼容）。
@@ -121,12 +122,13 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 
 | 指标 | Ray 路线 | benchmark 路线 |
 |---|---|---|
-| ITL | 客户端回传 `sum(time_to_next_token)`（≈E2E），入口再 **`/= 输出token数`** 得逐字均值 | `(e2e - ttft) / (out - 1)` **有意修正** |
-| token 计数 | 固定 Llama 分词器 | `litellm.token_counter`（随模型变） |
-| 空流 | 不特判 | 判 `empty_response` 错误 |
+| ITL | `(e2e - ttft) / (可见 token 数 - 1)`；非流式的 VertexAI 测不到 TTFT，仍为总耗时对输出 token 的均值 | `(e2e - ttft) / (可见 token 数 - 1)` |
+| 输出 Token 数 | OpenAI/Anthropic/LiteLLM 客户端以服务端用量为准（含推理），缺失时及 SageMaker/VertexAI 用固定 Llama 分词器估算（不含 BOS 等特殊 token）；来源记在 `output_token_source` | 服务端用量为准，缺失时 `litellm.token_counter`（随模型变）；来源同样记录 |
+| 空流（无可见文本） | 判 `empty_response` 错误（`assemble_metrics`，已有错误码不覆盖） | 判 `empty_response` 错误 |
+| 截断流（没收到结束标记） | OpenAI/Anthropic 客户端看结束标记，LiteLLM 客户端看结束原因，记 `truncated_stream`；SageMaker/VertexAI 不检测 | 直连看结束标记，litellm 看结束原因，记 `truncated_stream` |
 | prompt 随机性 | `random.seed(11111)` **可复现** | 未播种，逐次不同 |
 
-改任何"指标口径"前，先确认改的是哪条路线。**Ray 侧 ITL 不是"间隔之和"本身**：客户端 `openai_chat_completions_client.py:135` 存的是间隔求和（注释直言"约等于 E2E"），真正的逐字延迟是在入口 `token_benchmark_ray.py` 再除以输出 token 数得到的——这条除法是口径的关键一步。**两条代码路径（主循环/收尾）曾经除数不一致（发现 A），已于 2026-09-10 修复**：两处都改调同一个 `finalize_request_metrics()`，不会再出现同一批请求走两条路得到不同 ITL 的情况，详见 §11。
+改任何"指标口径"前，先确认改的是哪条路线。**Ray 侧客户端回传的 ITL 只是占位值**（间隔之和），最终值由 `ray_clients/metrics_assembly.py` 的 `finalize_request_metrics()` 计算；压测主循环、收尾段与 `llm_correctness.py` 共用它，见 §10.2。
 
 ---
 
@@ -173,10 +175,10 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 
 这是全仓最易误读的一处，链路要跨三个文件看：
 1. `openai_chat_completions_client.py:110-119`：每收到一个内容帧，push 一个"距上帧的间隔"进 `time_to_next_token[]`；首帧记为 TTFT。
-2. 同文件 `:135` 落库：`INTER_TOKEN_LAT = sum(time_to_next_token)`——**存的是间隔之和**，注释自己都写"这应该约等于 E2E，先放这儿"。
-3. `token_benchmark_ray.py:121` 入口二次加工：`request_metrics[INTER_TOKEN_LAT] /= request_metrics[NUM_OUTPUT_TOKENS]`——**再除以输出 token 数**，此刻分母还是客户端回传的 `tokens_received`（数流帧数）。
+2. 客户端经 `metrics_assembly.assemble_metrics()` 落库 `INTER_TOKEN_LAT = sum(time_to_next_token)`，这只是占位值。
+3. `ray_clients/metrics_assembly.py` 的 `finalize_request_metrics()` 确定可见 Token 数 `n`（规则见 `llmperf/token_accounting.py`：服务端输出数，隐藏推理时减去推理数；无服务端用量、无法判断、或原生 Anthropic 下发了 thinking 摘要时用分词器估算。已知限制：LiteLLM 客户端只对 `openai/` 模型请求用量），流式客户端取 `(E2E - TTFT) / (n - 1)`，`n <= 1` 时为 0；请求中途失败（E2E 记 0）也取 0。VertexAI 以 `TTFT = -1` 表明测不到首字延迟，沿用 `占位值 / n`。
 
-也就是说 Ray 侧最终报出的 ITL ≈ `(逐帧间隔之和) / 帧数` = **逐字平均延迟**，而不是原始的"间隔之和"。§6 表格已据此更正。
+首字延迟因此不再计入 ITL。2026-12 之前的 Ray 结果用的是 `间隔之和 / token 数`，与现在的数值不可比。
 
 ### 10.3 审计发现清单
 
@@ -194,7 +196,7 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 
 ### 10.4 正确性校验（`llm_correctness.py`）的判定逻辑
 
-- 造题：随机整数 → `num2words` 转英文单词 → 让模型转回数字，`temperature=0` 求确定性。
+- 造题：随机整数 → `num2words` 转英文单词 → 让模型转回数字。默认不发送 `temperature`（有些模型只接受默认值，发 0 会 400），因此不匹配率可能随机波动；需要时用 `--additional-sampling-params '{"temperature": 0.0}'` 传入。
 - 判对：先用正则 `(\d+),(?=\d)` **去掉数字内千分位逗号**（把 `1,234` 归一成 `1234`），再 `findall(r"\d+")` 抽出所有数字串，断言期望值的字符串形式**在其中**。这套宽松匹配容忍模型多说话（"The number is 42 ..."），但也意味着只要模型输出里**任何位置**出现该数字就算过——是有意的宽松，不是精确等值。
 - 排空节奏：每积累 `num_concurrent_requests` 次迭代才 `get_next_ready()` 批量收一次，降低轮询开销。
 
