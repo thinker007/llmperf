@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from litellm import acompletion, token_counter
 
+from llmperf.litellm_compat import akeep_reasoning_chunks
 from llmperf import anthropic_protocol
 from llmperf import common_metrics as cm
 from llmperf.benchmark import http_client
@@ -161,7 +162,7 @@ async def _single_request(
         body = _build_body(config, prompt_text, sampled_max_tokens)
         body["timeout"] = timeout
         start = time.monotonic()
-        response = await acompletion(**body)
+        response = akeep_reasoning_chunks(await acompletion(**body))
         async for tok in response:
             # include_usage 末帧/心跳帧会带空 choices，越过 choices[0] 会抛
             # IndexError 把已成功的请求整条误判为失败（H3）。

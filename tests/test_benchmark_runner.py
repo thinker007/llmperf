@@ -404,14 +404,16 @@ def test_dispatch_at_skips_when_budget_exhausted(monkeypatch):
 
     monkeypatch.setattr(runner, "acompletion", _boom)
     results = []
-    sem = asyncio.Semaphore(1)
     config = _config(timeout=30, request_rate=1.0)
 
-    asyncio.run(
-        runner._dispatch_at(
+    async def _run():
+        # 3.8/3.9 的 asyncio 原语在构造时绑定事件循环，须在循环内创建。
+        sem = asyncio.Semaphore(1)
+        await runner._dispatch_at(
             config, "p", 1, 10, 0.0, time.monotonic() - 100.0, sem, results
         )
-    )
+
+    asyncio.run(_run())
     assert results == []
 
 

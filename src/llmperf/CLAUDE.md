@@ -79,6 +79,9 @@ def construct_clients(llm_api, num_clients):
 - 使用方：Ray 的 OpenAI/Anthropic/LiteLLM 客户端与 `benchmark/`（两种后端）。
 - `inter_token_latency()`：`(E2E - TTFT) / (可见 Token 数 - 1)`。
 
+### `litellm_compat.py`（两条路线共用，不得引入 Ray）
+- `keep_reasoning_chunks()` / `akeep_reasoning_chunks()`：部分 litellm 版本（实测 1.61.20）会丢掉只含 `reasoning_content` 的流式帧；在读流前给原始帧补上 `provider_specific_fields`。同步与异步必须分开调用（Anthropic 迭代器两套协议都实现）。
+
 ### `common_metrics.py`
 纯字符串常量模块，定义所有指标的字典 key 名（如 `TTFT = "ttft_s"`、`INTER_TOKEN_LAT = "inter_token_latency_s"`）。所有客户端、聚合逻辑都从这里 import 常量而不是硬编码字符串（DRY）。
 
