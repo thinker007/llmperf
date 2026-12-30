@@ -13,7 +13,16 @@ from typing import Any
 
 # Providers for which the wrapper's received_finish_reason was checked to stay
 # None on a cut-off stream (litellm 1.61.13 and 1.61.20).
-_TRUNCATION_CHECKED_PROVIDERS = ("openai", "anthropic")
+# Other OpenAI-compatible providers (together_ai, mistral, ...) report "openai";
+# the ones below keep their own name and were checked on 1.61.13 and 1.61.20.
+_TRUNCATION_CHECKED_PROVIDERS = (
+    "openai",
+    "anthropic",
+    "azure",
+    "groq",
+    "deepseek",
+    "openrouter",
+)
 
 
 def stream_was_truncated(response: Any) -> bool:

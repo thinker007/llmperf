@@ -22,7 +22,11 @@ class LiteLLMClient(LLMClient):
     def llm_request(self, request_config: RequestConfig) -> Dict[str, Any]:
         # litellm package isn't serializable, so we import it within the function
         # to maintain compatibility with ray.
-        from litellm import completion, validate_environment
+        from litellm import (
+            completion,
+            get_supported_openai_params,
+            validate_environment,
+        )
 
         prompt = request_config.prompt
         prompt, prompt_len = prompt
@@ -51,8 +55,8 @@ class LiteLLMClient(LLMClient):
         }
         sampling_params = request_config.sampling_params
         body.update(sampling_params or {})
-        # Only OpenAI-compatible endpoints need to be asked for usage.
-        if model.startswith("openai/"):
+        # Ask for usage wherever litellm says the provider accepts the field.
+        if "stream_options" in (get_supported_openai_params(model=model) or []):
             with_include_usage(body)
 
         time_to_next_token = []
