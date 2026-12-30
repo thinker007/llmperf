@@ -32,7 +32,6 @@ class LiteLLMClient(LLMClient):
         prompt, prompt_len = prompt
 
         message = [
-            {"role": "system", "content": ""},
             {"role": "user", "content": prompt},
         ]
         assert (

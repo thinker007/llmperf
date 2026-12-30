@@ -10,7 +10,7 @@
 
 - `token_benchmark_ray.py`：性能压测入口。`argparse` 定义 CLI 参数 → `run_token_benchmark()` → `get_token_throughput_latencies()`（核心压测循环）→ `metrics_summary()`（用 pandas 计算分位数）→ 落盘为 `<model>_<in>_<out>_summary.json` 和 `..._individual_responses.json`。
 - `llm_correctness.py`：正确性校验入口。`argparse` → `run()` → `llm_correctness()`（把随机数转英文单词发给模型，核对模型返回的数字是否一致）→ 落盘 `<model>_correctness_summary.json`。
-- 两者都在 `if __name__ == "__main__":` 里先 `ray.init(runtime_env={"env_vars": dict(os.environ)})`——**这一步是必需的**：Ray Actor 运行在独立进程中，不会自动继承父进程环境变量（如 `OPENAI_API_KEY`），必须显式通过 `runtime_env` 传递，否则客户端会因读不到密钥而报错。
+- 两者都用 `ray.init(**ray_env.ray_init_kwargs(llm_api, os.environ))`：脚本自己启动的本地集群继承 shell 环境，不传 `runtime_env`（Ray 会把它连同密钥写进日志）；连到已有集群时按 `--llm-api` 白名单传变量，密钥仍会进该集群日志。
 
 ## 对外接口
 
@@ -100,7 +100,7 @@ def construct_clients(llm_api, num_clients):
 - `pydantic<2.5`：`RequestConfig` 的数据校验（注意版本上限，pydantic 2.5+ 的行为变化可能不兼容）。
 - `transformers`（`LlamaTokenizerFast`）：固定分词器，压测循环和 `utils.py` 都依赖它统计 token 数——**这是一个较重的依赖**，`src/llmperf/benchmark/` 正是为了摆脱它才引入 `litellm.token_counter` 方案。
 - `pandas`：仅用于 `token_benchmark_ray.py::metrics_summary()` 计算分位数（`quantile([0.25,0.5,0.75,0.9,0.95,0.99])`）。
-- 环境变量：`ray.init()` 前必须把当前进程的环境变量通过 `runtime_env={"env_vars": ...}` 传给 Ray，否则各客户端读不到 API Key。
+- 环境变量：见 `ray_env.py`（本地自建集群靠继承，已有集群靠 `runtime_env` 白名单）。
 
 ## 数据模型
 

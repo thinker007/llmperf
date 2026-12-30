@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from llmperf.common import SUPPORTED_APIS
-from llmperf.ray_env import _API_PREFIXES, ray_env_vars
+from llmperf.ray_env import _API_PREFIXES, ray_env_vars, ray_init_kwargs
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -54,4 +54,21 @@ def test_extra_variables_can_be_requested_by_name():
 def test_scripts_do_not_pass_the_whole_environment(script):
     src = (REPO_ROOT / script).read_text()
     assert "dict(os.environ)" not in src
-    assert "ray_env_vars(llm_api, os.environ)" in src
+    assert "ray.init(**ray_init_kwargs(llm_api, os.environ))" in src
+
+
+@pytest.mark.parametrize("env", [{}, {"RAY_ADDRESS": "local"}])
+def test_own_local_cluster_gets_no_runtime_env(env):
+    # Ray logs runtime_env, and a cluster started here inherits the shell anyway.
+    kwargs = ray_init_kwargs("openai", dict(ENV, **env), running_address=None)
+    assert kwargs == {"address": "local"}
+
+
+@pytest.mark.parametrize(
+    "env,running",
+    [({"RAY_ADDRESS": "10.0.0.1:6379"}, None), ({}, "127.0.0.1:6379")],
+)
+def test_existing_cluster_still_receives_the_client_variables(env, running):
+    env = dict(ENV, **env)
+    kwargs = ray_init_kwargs("openai", env, running_address=running)
+    assert kwargs == {"runtime_env": {"env_vars": ray_env_vars("openai", env)}}

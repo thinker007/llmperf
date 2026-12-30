@@ -1,10 +1,11 @@
 """Choose which environment variables are passed to Ray's ``runtime_env``.
 
-Ray keeps ``runtime_env`` with the job, so passing all of ``os.environ`` would
-copy unrelated secrets into it. Only what the selected client needs is passed.
+Ray writes ``runtime_env`` to its logs, API keys included. A cluster started by
+the script itself inherits the shell environment, so nothing is passed to it.
+An existing cluster gets only what the selected client needs.
 """
 
-from typing import Dict, Mapping
+from typing import Any, Dict, Mapping, Optional
 
 # Comma separated names of extra variables to pass through.
 EXTRA_ENV = "LLMPERF_RAY_ENV"
@@ -67,3 +68,30 @@ def ray_env_vars(llm_api: str, env: Mapping[str, str]) -> Dict[str, str]:
         for key, value in env.items()
         if key.startswith(prefixes) or key in names or key.upper() in _NETWORK_NAMES
     }
+
+
+_DETECT = object()
+
+
+def _running_cluster_address() -> Optional[str]:
+    """Address of a cluster already running on this machine (``ray start``)."""
+    from ray._private.utils import read_ray_address
+
+    return read_ray_address()
+
+
+def ray_init_kwargs(
+    llm_api: str, env: Mapping[str, str], running_address: Any = _DETECT
+) -> Dict[str, Any]:
+    """Keyword arguments for ``ray.init``.
+
+    Keys passed to an existing cluster still end up in its logs.
+    """
+    address = env.get("RAY_ADDRESS")
+    if not address:
+        if running_address is _DETECT:
+            running_address = _running_cluster_address()
+        address = running_address
+    if not address or address == "local":
+        return {"address": "local"}
+    return {"runtime_env": {"env_vars": ray_env_vars(llm_api, env)}}
