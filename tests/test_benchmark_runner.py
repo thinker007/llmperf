@@ -499,7 +499,6 @@ def test_build_body_matches_litellm_shape():
     )
     assert body["model"] == "gpt-4o"
     assert body["messages"] == [
-        {"role": "system", "content": ""},
         {"role": "user", "content": "p"},
     ]
     assert body["stream"] is True
