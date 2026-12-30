@@ -738,3 +738,15 @@ def test_litellm_openai_stream_without_finish_reason_is_truncated(content, monke
     final, _ = _litellm_over(monkeypatch, "openai/m", events, done=True)
 
     assert final[cm.ERROR_CODE] == "truncated_stream"
+
+
+def test_litellm_sends_no_empty_system_message(monkeypatch):
+    # Some gateways answer 400 to an empty system text block.
+    captured = {}
+
+    def fake_completion(**kwargs):
+        captured.update(kwargs)
+        return []
+
+    run_client("litellm", False, monkeypatch, completion=fake_completion)
+    assert captured["messages"] == [{"role": "user", "content": "hi"}]

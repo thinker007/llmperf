@@ -21,7 +21,7 @@ from llmperf.common import (
 
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import finalize_request_metrics
-from llmperf.ray_env import ray_env_vars
+from llmperf.ray_env import ray_init_kwargs
 from llmperf.requests_launcher import RequestsLauncher
 from llmperf.token_accounting import count_text_tokens
 from llmperf.utils import (
@@ -466,7 +466,7 @@ args.add_argument(
 if __name__ == "__main__":
     args = args.parse_args()
     llm_api = resolve_llm_api(args.llm_api, os.environ)
-    ray.init(runtime_env={"env_vars": ray_env_vars(llm_api, os.environ)})
+    ray.init(**ray_init_kwargs(llm_api, os.environ))
 
     # Parse user metadata.
     user_metadata = {}

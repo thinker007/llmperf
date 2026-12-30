@@ -87,7 +87,8 @@ def _build_body(
 ) -> Dict[str, Any]:
     """各后端（litellm / HTTP 直连）共用的请求体构造。
 
-    Messages API 不接受 system 角色消息，也没有 stream_options。
+    只发一条 user 消息（部分网关对空 system 文本块返回 400）。
+    Messages API 没有 stream_options。
 
     不含 timeout —— litellm 路径把它作为 acompletion 关键字参数附加，
     HTTP 路径把它传给 requests.post(timeout=...)，两者都不写进 JSON body。
@@ -98,8 +99,6 @@ def _build_body(
     """
     anthropic = config.llm_api == "anthropic"
     messages = [{"role": "user", "content": prompt_text}]
-    if not anthropic:
-        messages.insert(0, {"role": "system", "content": ""})
     body: Dict[str, Any] = {
         "model": config.model,
         "messages": messages,
