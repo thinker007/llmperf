@@ -6,10 +6,9 @@ import json
 import re
 import sys
 import time
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
-import litellm
 
 from llmperf.benchmark.metrics import summarize
 from llmperf.benchmark.runner import BenchmarkConfig, run_benchmark
@@ -135,10 +134,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     summary["backend"] = "http" if direct else "litellm"
     # 实际使用的协议；走 SDK 时由 litellm 按 model 决定，记 "litellm"。
     summary["llm_api"] = config.llm_api or ("openai" if direct else "litellm")
-    if direct:
-        summary["api_base"] = config.api_base
     summary["timestamp"] = int(time.time())
-    summary["litellm_version"] = getattr(litellm, "__version__", "unknown")
+    summary["litellm_version"] = version("litellm")
     for k, v in args.metadata.items():
         if k in summary:
             print(

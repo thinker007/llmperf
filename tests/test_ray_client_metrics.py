@@ -93,6 +93,7 @@ def run_client(
     sampling_params=None,
     completion=None,
     invoke=None,
+    model="m",
 ):
     """Drive one client's ``llm_request`` and return ``(metrics, text)``.
 
@@ -176,7 +177,7 @@ def run_client(
     client = actor_class.__new__(actor_class)  # skip tokenizer download
     client.tokenizer = _Tokenizer()
     config = RequestConfig(
-        model="m",
+        model=model,
         prompt=("hi", PROMPT_LEN),
         sampling_params=sampling_params or {},
         llm_api=name,

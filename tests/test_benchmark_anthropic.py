@@ -130,7 +130,7 @@ def test_closed_and_open_loop_post_to_messages(monkeypatch, tmp_path, extra):
     assert summary[cm.NUM_ERRORS] == 0
     assert summary["llm_api"] == "anthropic"
     assert summary["backend"] == "http"
-    assert summary["api_base"] == "https://api.anthropic.com"
+    assert "api_base" not in summary
     assert len(calls) == 3
     call = calls[0]
     assert call["url"] == "https://api.anthropic.com/v1/messages"
@@ -158,7 +158,7 @@ def test_api_base_flag_then_env(monkeypatch, tmp_path, extra, expected):
     summary, _, calls = _run(monkeypatch, tmp_path, response, extra)
 
     assert calls[0]["url"] == expected + "/v1/messages"
-    assert summary["api_base"] == expected
+    assert "api_base" not in summary
 
 
 def test_api_key_env_override(monkeypatch, tmp_path):

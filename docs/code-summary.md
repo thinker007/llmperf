@@ -93,7 +93,7 @@ run_benchmark    ← 调度入口，闭环/开环二选一
 - **空 choices 守卫**（H3）：`include_usage` 末帧/心跳帧带空 `choices`，越过 `choices[0]` 会抛 `IndexError` 把已成功请求整条误判失败——`if not tok.choices: continue` 化解。
 - **错误码真实提取**：修正原 litellm_client 把 error_code 写死常量的"吞噬 bug"，从异常的 `status_code` 真实取值。
 - **空流判 empty_response**（A3 有意语义变更）：`generated_text==""` 记 `empty_response` 错误。
-- **截断流判 truncated_stream**：没有其他错误、流结束时没见到结束标记。规则在 `token_accounting.classify_response()`，优先于 `empty_response`。litellm 路径看 `received_finish_reason`（`litellm_compat.stream_was_truncated()`，仅 `openai`/`anthropic`）。
+- **截断流判 truncated_stream**：没有其他错误、流结束时没见到结束标记。规则在 `token_accounting.classify_response()`，优先于 `empty_response`。litellm 路径看 `received_finish_reason`（`litellm_compat.stream_was_truncated()`，仅 `litellm_compat._TRUNCATION_CHECKED_PROVIDERS` 里的厂商）。
 - **单请求超时=剩余预算**（B2 有意语义变更）：`max(0, timeout - elapsed)`，而非每请求都给满超时。
 - **到点不 cancel 在途**：worker 到超时只是"停止取新任务"，不打断已发出的请求。
 - **开环 SCHED_DELAY**：调度延迟=拿到名额时刻−计划到达时刻，对所有已发射请求（含失败）记录，因为客户端排队与请求成败无关。
@@ -176,7 +176,7 @@ argparse → 组装 `BenchmarkConfig` → `asyncio.run(run_benchmark)` → `summ
 这是全仓最易误读的一处，链路要跨三个文件看：
 1. `openai_chat_completions_client.py:110-119`：每收到一个内容帧，push 一个"距上帧的间隔"进 `time_to_next_token[]`；首帧记为 TTFT。
 2. 客户端经 `metrics_assembly.assemble_metrics()` 落库 `INTER_TOKEN_LAT = sum(time_to_next_token)`，这只是占位值。
-3. `ray_clients/metrics_assembly.py` 的 `finalize_request_metrics()` 确定可见 Token 数 `n`（规则见 `llmperf/token_accounting.py`：服务端输出数，隐藏推理时减去推理数；无服务端用量、无法判断、或原生 Anthropic 下发了 thinking 摘要时用分词器估算。已知限制：LiteLLM 客户端只对 `openai/` 模型请求用量），流式客户端取 `(E2E - TTFT) / (n - 1)`，`n <= 1` 时为 0；请求中途失败（E2E 记 0）也取 0。VertexAI 以 `TTFT = -1` 表明测不到首字延迟，沿用 `占位值 / n`。
+3. `ray_clients/metrics_assembly.py` 的 `finalize_request_metrics()` 确定可见 Token 数 `n`（规则见 `llmperf/token_accounting.py`：服务端输出数，隐藏推理时减去推理数；无服务端用量、无法判断、或原生 Anthropic 下发了 thinking 摘要时用分词器估算。LiteLLM 客户端按 `get_supported_openai_params` 决定是否请求用量），流式客户端取 `(E2E - TTFT) / (n - 1)`，`n <= 1` 时为 0；请求中途失败（E2E 记 0）也取 0。VertexAI 以 `TTFT = -1` 表明测不到首字延迟，沿用 `占位值 / n`。
 
 首字延迟因此不再计入 ITL。2026-12 之前的 Ray 结果用的是 `间隔之和 / token 数`，与现在的数值不可比。
 

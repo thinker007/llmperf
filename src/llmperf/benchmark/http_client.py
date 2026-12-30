@@ -14,13 +14,18 @@ import os
 import sys
 import time
 from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple
+from urllib.parse import urlsplit
 
 import requests
 from litellm import token_counter
 
 from llmperf import anthropic_protocol
 from llmperf.benchmark.record import build_record
-from llmperf.token_accounting import ServerUsage, parse_openai_usage
+from llmperf.token_accounting import (
+    ServerUsage,
+    is_opening_usage_chunk,
+    parse_openai_usage,
+)
 
 
 def parse_sse_line(raw_line: bytes) -> Optional[Dict[str, Any]]:
@@ -187,6 +192,7 @@ def single_request_sync(
     usage = None
     reasoning_delivered = False
     completed = False
+    first_chunk = True
     start = time.monotonic()
 
     try:
@@ -207,6 +213,9 @@ def single_request_sync(
                 if data is None:
                     continue
                 piece, is_reasoning, event_usage = protocol.read_event(data)
+                if first_chunk and is_opening_usage_chunk(data):
+                    event_usage = None
+                first_chunk = False
                 usage = event_usage or usage
                 reasoning_delivered = reasoning_delivered or is_reasoning
                 if piece:
@@ -220,6 +229,11 @@ def single_request_sync(
         if error_code is None:
             sc = getattr(e, "status_code", None)
             error_code = "unknown" if sc is None else str(sc)
+
+    # Results get shared; keep the gateway address out of them.
+    host = urlsplit(api_base).hostname
+    if host:
+        error_msg = error_msg.replace(host, "<api_base>")
 
     return build_record(
         num_input_tokens=num_input_tokens,

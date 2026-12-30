@@ -72,6 +72,16 @@ def parse_anthropic_usage(usage: Any) -> Optional[ServerUsage]:
     )
 
 
+def is_opening_usage_chunk(data: Dict[str, Any]) -> bool:
+    """Whether the usage on a stream's first chunk is only a placeholder.
+
+    It is when that chunk carries choices and does not finish the answer. A
+    usage-only chunk, or one with a finish reason, holds final counts.
+    """
+    choices = data.get("choices")
+    return bool(choices) and not choices[0].get("finish_reason")
+
+
 def usage_from_litellm_chunks(chunks: List[Any]) -> Optional[ServerUsage]:
     """Server usage among the chunks a LiteLLM stream kept, or None.
 

@@ -9,7 +9,11 @@ import requests
 from llmperf.ray_llm_client import LLMClient
 from llmperf.models import RequestConfig
 from llmperf.ray_clients.metrics_assembly import assemble_metrics
-from llmperf.token_accounting import parse_openai_usage, with_include_usage
+from llmperf.token_accounting import (
+    is_opening_usage_chunk,
+    parse_openai_usage,
+    with_include_usage,
+)
 
 
 @ray.remote
@@ -90,7 +94,8 @@ class OpenAIChatCompletionsClient(LLMClient):
                         error_response_code = data["error"]["code"]
                         raise RuntimeError(data["error"]["message"])
                     # The usage chunk has empty choices, so read it first.
-                    usage = parse_openai_usage(data.get("usage")) or usage
+                    if tokens_received > 1 or not is_opening_usage_chunk(data):
+                        usage = parse_openai_usage(data.get("usage")) or usage
                     # Check if 'choices' exists
                     if "choices" not in data:
                         continue
